@@ -25,6 +25,11 @@ pub struct Config {
     /// Pepper untuk hash OTP (SHA-256). Beda dengan JWT_SECRET.
     pub otp_pepper: String,
     pub smtp: SmtpConfig,
+    /// Alamat upstream muse2api (server-side saja, jangan ke client).
+    pub muse2api_base_url: String,
+    /// Key admin upstream — JANGAN pernah ke client / log.
+    /// Wajib diisi sebelum chat dipakai (modul 3).
+    pub muse2api_key: String,
 }
 
 impl Config {
@@ -50,6 +55,11 @@ impl Config {
             "OTP_PEPPER belum diisi — buat string acak lain, jangan sama dengan JWT_SECRET"
                 .to_string()
         })?;
+        let muse2api_base_url = std::env::var("MUSE2API_BASE_URL")
+            .unwrap_or_else(|_| "https://muse2api.app-premium.my.id".to_string());
+        let muse2api_key = std::env::var("MUSE2API_KEY").map_err(|_| {
+            "MUSE2API_KEY belum diisi — chat tidak bisa jalan tanpa key upstream".to_string()
+        })?;
         let smtp = SmtpConfig {
             host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "smtp.gmail.com".to_string()),
             port: std::env::var("SMTP_PORT")
@@ -71,6 +81,8 @@ impl Config {
             jwt_secret,
             otp_pepper,
             smtp,
+            muse2api_base_url,
+            muse2api_key,
         })
     }
 }

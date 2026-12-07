@@ -44,6 +44,13 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/auth/refresh", post(auth::refresh))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/migrate-guest", post(auth::migrate_guest))
+        .route("/api/chat", post(chat::chat))
+        .route("/api/conversations", get(chat::list_conversations))
+        .route(
+            "/api/conversations/{id}",
+            get(chat::get_conversation).delete(chat::delete_conversation),
+        )
+        .route("/api/usage", get(chat::usage))
         .with_state(state)
 }
 

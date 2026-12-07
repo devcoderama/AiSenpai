@@ -10,6 +10,16 @@
 > BELUM dites (butuh App Password Rams) — mailer sudah mendukung
 > STARTTLS Gmail, tes di atas memakai SMTP dummy lokal tanpa TLS.
 > Modul 1 SELESAI 8 Des 00:44 WIB.
+> Modul 3 (chat + limit + upstream) SELESAI 8 Des 01:18 WIB, dites
+> live end-to-end lawan upstream DUMMY (bukan muse2api asli — key
+> asli tidak dipakai di tes): SSE stream jalan (event meta
+> conversation_id + chunk diteruskan + [DONE]), jawaban assistant
+> tersimpan utuh di DB, kuota mingguan tercatat (free 50 jt, admin
+> bypass saat total 50 jt), tamu 5 conversation/30 mnt (ke-6 429),
+> model coming_soon 400, pesan 5000 karakter free 400, delete +
+> GET sesudahnya 404. Bug yang ketemu: prefix "data:" ganda di SSE
+> (Event::data nambah prefix sendiri) — sudah diperbaiki + retest.
+> Upstream ASLI belum dites (butuh key + server muse2api hidup).
 > Disetujui Rams 8 Des 00:21 WIB (Rust, role + limit, Tokopay, auth
 > Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key OpenAI-compatible).
 > Modul 1 (`/healthz` + `GET /v1/models` + `GET /api/models`) SUDAH
@@ -221,8 +231,10 @@ di `schema.sql`, tidak ada di log.
 1. ✅ `main.rs` + `/healthz` + koneksi DB (Modul 1, selesai 00:44).
 2. ✅ `models` + `GET /v1/models` (Modul 1, selesai 00:44).
 3. ✅ Auth email-OTP (Modul 2, selesai 00:53 — dites end-to-end).
-4. Chat login + limit mingguan + upstream SSE (inti produk) — BERIKUTNYA.
-5. Tamu + API key (`/v1/chat/completions`).
+4. ✅ Chat login + limit mingguan + upstream SSE (Modul 3, selesai 01:18).
+5. Tamu + API key (`/v1/chat/completions`) — BERIKUTNYA.
+   Catatan: chat tamu SUDAH jalan di Modul 3 (jatah 5/30 mnt);
+   yang tersisa di modul ini adalah API key + `/v1/chat/completions`.
 6. Google/GitHub OAuth.
 7. Tokopay (create + webhook + cek) — PALING AKHIR, setelah harga
    VIP final diputuskan Rams. Jangan aktifkan pembayaran sebelum

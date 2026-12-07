@@ -17,6 +17,8 @@ pub enum AppError {
     Unauthorized,
     /// 404 — resource tidak ada.
     NotFound(String),
+    /// 429 — kuota token mingguan habis (login) atau jatah tamu habis.
+    QuotaExceeded,
 }
 
 impl From<sqlx::Error> for AppError {
@@ -36,6 +38,11 @@ impl IntoResponse for AppError {
                 "login dulu".to_string(),
             ),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
+            AppError::QuotaExceeded => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "quota_exceeded",
+                "kuota token minggu ini habis".to_string(),
+            ),
         };
         let body = Json(json!({ "error": { "code": code, "message": message } }));
         (status, body).into_response()

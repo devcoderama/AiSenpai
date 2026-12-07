@@ -54,6 +54,9 @@ Response: `{"migrated_conversations": 3}`.
 
 ## 2. Chat (login / tamu) — `/api/chat`
 
+> ✅ TERIMPLEMENTASI (Modul 3, 8 Des 01:18 WIB, dites live lawan
+> upstream dummy). `/v1/chat/completions` belum — menyusul Modul 5.
+
 ### `POST /api/chat`
 Request:
 ```json

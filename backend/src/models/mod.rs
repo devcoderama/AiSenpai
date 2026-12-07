@@ -234,3 +234,218 @@ pub async fn migrate_guest_conversations(
     .await?;
     Ok(result.rows_affected())
 }
+
+// ---------------------------------------------------------------------------
+// Modul 3: Model, Conversation, Message, kuota.
+// ---------------------------------------------------------------------------
+
+/// Satu baris model lengkap (dipakai validasi chat).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ModelRow {
+    pub slug: String,
+    pub upstream_model: String,
+    pub status: String,
+}
+
+/// Cari model berdasarkan slug. `status::text` — alasan yang sama:
+/// enum Postgres tidak bisa di-decode sqlx ke String.
+pub async fn find_model(pool: &PgPool, slug: &str) -> Result<Option<ModelRow>, sqlx::Error> {
+    sqlx::query_as::<_, ModelRow>(
+        "SELECT slug, upstream_model, status::text AS status FROM models WHERE slug = $1",
+    )
+    .bind(slug)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Satu conversation (tanpa pesan).
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub user_id: Option<Uuid>,
+    pub title: Option<String>,
+    pub model_slug: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Satu pesan dalam conversation.
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct Message {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub role: String,
+    pub content: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Buat conversation baru (login atau tamu).
+pub async fn create_conversation(
+    pool: &PgPool,
+    user_id: Option<Uuid>,
+    guest_device_id: Option<&str>,
+    guest_ip_hash: Option<&str>,
+    title: &str,
+    model_slug: &str,
+) -> Result<Conversation, sqlx::Error> {
+    sqlx::query_as::<_, Conversation>(
+        "INSERT INTO conversations (user_id, guest_device_id, guest_ip_hash, title, model_slug) \
+         VALUES ($1, $2, $3, $4, $5) \
+         RETURNING id, user_id, title, model_slug, created_at, updated_at",
+    )
+    .bind(user_id)
+    .bind(guest_device_id)
+    .bind(guest_ip_hash)
+    .bind(title)
+    .bind(model_slug)
+    .fetch_one(pool)
+    .await
+}
+
+/// Cari conversation milik user login (bukan tamu, belum dihapus).
+pub async fn find_conversation_for_user(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<Conversation>, sqlx::Error> {
+    sqlx::query_as::<_, Conversation>(
+        "SELECT id, user_id, title, model_slug, created_at, updated_at \
+         FROM conversations WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(conversation_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Cari conversation milik tamu (user_id NULL, device cocok, belum dihapus).
+pub async fn find_conversation_for_guest(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    device_id: &str,
+) -> Result<Option<Conversation>, sqlx::Error> {
+    sqlx::query_as::<_, Conversation>(
+        "SELECT id, user_id, title, model_slug, created_at, updated_at \
+         FROM conversations WHERE id = $1 AND user_id IS NULL \
+         AND guest_device_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(conversation_id)
+    .bind(device_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Daftar conversation user login (terbaru dulu, max 50).
+pub async fn list_conversations_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<Conversation>, sqlx::Error> {
+    sqlx::query_as::<_, Conversation>(
+        "SELECT id, user_id, title, model_slug, created_at, updated_at \
+         FROM conversations WHERE user_id = $1 AND deleted_at IS NULL \
+         ORDER BY updated_at DESC LIMIT 50",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Daftar conversation tamu (device ini, terbaru dulu, max 50).
+pub async fn list_conversations_for_guest(
+    pool: &PgPool,
+    device_id: &str,
+) -> Result<Vec<Conversation>, sqlx::Error> {
+    sqlx::query_as::<_, Conversation>(
+        "SELECT id, user_id, title, model_slug, created_at, updated_at \
+         FROM conversations WHERE user_id IS NULL AND guest_device_id = $1 \
+         AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50",
+    )
+    .bind(device_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Semua pesan satu conversation (terlama dulu). Dibatasi 100 pesan
+/// terakhir supaya context upstream tidak membengkak.
+pub async fn list_messages(
+    pool: &PgPool,
+    conversation_id: Uuid,
+) -> Result<Vec<Message>, sqlx::Error> {
+    sqlx::query_as::<_, Message>(
+        "SELECT id, conversation_id, role, content, created_at FROM ( \
+           SELECT id, conversation_id, role, content, created_at FROM messages \
+           WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 100 \
+         ) sub ORDER BY created_at ASC",
+    )
+    .bind(conversation_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Jumlah pesan dalam conversation (dipakai batas max_messages_per_conversation).
+pub async fn count_messages(pool: &PgPool, conversation_id: Uuid) -> Result<i64, sqlx::Error> {
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM messages WHERE conversation_id = $1")
+        .bind(conversation_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(n)
+}
+
+/// Simpan satu pesan. Dipakai di dalam transaksi pemakaian (lihat chat.rs).
+pub async fn insert_message(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation_id: Uuid,
+    role: &str,
+    content: &str,
+    model_slug: &str,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO messages (conversation_id, role, content, model_slug, \
+         prompt_tokens_estimated, completion_tokens_estimated) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(conversation_id)
+    .bind(role)
+    .bind(content)
+    .bind(model_slug)
+    .bind(prompt_tokens)
+    .bind(completion_tokens)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE conversations SET updated_at = now() WHERE id = $1")
+        .bind(conversation_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Soft-delete conversation. Mengembalikan true bila ada baris yang diubah.
+pub async fn soft_delete_conversation(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    user_id: Option<Uuid>,
+    guest_device_id: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let result = if let Some(uid) = user_id {
+        sqlx::query(
+            "UPDATE conversations SET deleted_at = now() \
+             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(conversation_id)
+        .bind(uid)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE conversations SET deleted_at = now() \
+             WHERE id = $1 AND user_id IS NULL AND guest_device_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(conversation_id)
+        .bind(guest_device_id)
+        .execute(pool)
+        .await?
+    };
+    Ok(result.rows_affected() > 0)
+}
