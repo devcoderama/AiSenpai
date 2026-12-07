@@ -1,3 +1,46 @@
-// TODO: AppError -> (StatusCode, Json {"error":{"code","message"}}).
-// Kode error: invalid_input, unauthorized, quota_exceeded, guest_limit,
-// upstream_failed, payment_failed, not_found.
+// AppError — semua error handler dibalas sebagai JSON yang sama:
+//   {"error": {"code": "...", "message": "..."}}
+// supaya client (web/Android/Hermes) tidak perlu menebak-nebak format.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::json;
+
+#[derive(Debug)]
+pub enum AppError {
+    /// 500 — query DB gagal, upstream down, dan sejenisnya.
+    Internal(String),
+    /// 400 — input client tidak valid.
+    BadRequest(String),
+    /// 401 — belum login / token salah.
+    Unauthorized,
+    /// 404 — resource tidak ada.
+    NotFound(String),
+}
+
+impl From<sqlx::Error> for AppError {
+    fn from(err: sqlx::Error) -> Self {
+        AppError::Internal(format!("database error: {err}"))
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            AppError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg),
+            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "invalid_input", msg),
+            AppError::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "login dulu".to_string(),
+            ),
+            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
+        };
+        let body = Json(json!({ "error": { "code": code, "message": message } }));
+        (status, body).into_response()
+    }
+}
+
+// Supaya handler bisa pakai `?` dan mengembalikan Result<_, AppError>.
+pub type AppResult<T> = Result<T, AppError>;

@@ -1,9 +1,5 @@
-// AiSenpai backend — entrypoint.
-// TODO (langkah 1 di docs/05-code-structure.md §5):
-//   1. baca Config dari env (config.rs)
-//   2. buat PgPool (db.rs)
-//   3. pasang router (routes/mod.rs) + /healthz
-//   4. serve di 0.0.0.0:3000 (atau PORT dari env)
+// AiSenpai backend — entrypoint (Modul 1: /healthz + /v1/models).
+// Alur: baca .env -> Config -> konek Postgres -> pasang router -> serve.
 
 mod auth;
 mod config;
@@ -15,10 +11,26 @@ mod routes;
 mod services;
 mod tokens;
 
+use std::net::SocketAddr;
+
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // .env hanya untuk dev lokal. Di VPS, env diisi systemd — dotenvy
+    // tidak menemukan .env pun tidak apa-apa (makanya .ok()).
+    dotenvy::dotenv().ok();
     tracing_subscriber::fmt::init();
-    // TODO: implementasi menyusul — saat ini binary hanya compile-check.
-    // Jalankan `cargo check` untuk memastikan kerangka + dependensi benar.
-    println!("AiSenpai backend — kerangka saja, lihat docs/05-code-structure.md");
+
+    let cfg = config::Config::from_env()?;
+    tracing::info!("AiSenpai backend mulai — web: {}", cfg.app_base_url);
+
+    let pool = db::create_pool(&cfg.database_url).await?;
+    tracing::info!("terhubung ke Postgres");
+
+    let app = routes::router(pool);
+    let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
+    tracing::info!("mendengarkan di http://{addr}  (GET /healthz, GET /v1/models)");
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
 }

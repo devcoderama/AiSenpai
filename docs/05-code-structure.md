@@ -1,9 +1,17 @@
 # 05 — Rancangan Struktur Kode (Rust)
 
-> Status: RANCANGAN — disetujui Rams 8 Des 00:21 WIB (Rust, role + limit,
-> Tokopay, auth Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key
-> OpenAI-compatible). Kode di `backend/src/` saat ini baru kerangka
-> (TODO) — implementasi per modul menyusul satu per satu.
+> Status: RANCANGAN + MODUL 1 SELESAI 8 Des 00:44 WIB.
+> Disetujui Rams 8 Des 00:21 WIB (Rust, role + limit, Tokopay, auth
+> Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key OpenAI-compatible).
+> Modul 1 (`/healthz` + `GET /v1/models` + `GET /api/models`) SUDAH
+> JALAN dan dites live: `cargo check` lolos, server jalan, `/healthz`
+> 200 `{"status":"ok"}`, `/v1/models` 200 berisi `muse-spark`
+> `available`, `/healthz` 503 saat DB mati (3 detik setelah
+> `acquire_timeout` ditambah — sebelumnya menggantung ~30 detik).
+> Bug yang ketemu saat tes: enum Postgres (`model_status`) tidak bisa
+> di-decode sqlx ke String — diperbaiki dengan `status::text` di query
+> (lihat `models/mod.rs`). Kode sudah `cargo fmt`.
+> Modul 2+ masih TODO — implementasi per modul menyusul satu per satu.
 
 ## 0. Ringkasan keputusan (detail di `04-decisions.md` ADR-009 s.d. 014)
 
