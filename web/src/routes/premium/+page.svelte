@@ -1,4 +1,7 @@
 <script lang="ts">
+	// Halaman Premium — logika pembayaran SAMA seperti sebelumnya
+	// (create/check/list, QR/VA/pay URL, riwayat); hanya tampilan yang
+	// dibuat bersih ala ChatGPT + string lewat i18n.
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import {
@@ -13,6 +16,7 @@
 		type Payment,
 		type PaymentCreateResult
 	} from '$lib/api';
+	import { dict, fmtDate, fmtDateTime } from '$lib/i18n';
 
 	const PRICE = 25000;
 	const ORIGINAL = 50000;
@@ -50,7 +54,7 @@
 			checkout = await createPayment(channel);
 			payments = await listMyPayments();
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Gagal membuat pembayaran. Coba lagi.';
+			error = e instanceof ApiError ? e.message : $dict.premium.createError;
 		} finally {
 			creating = false;
 		}
@@ -64,15 +68,15 @@
 			const res = await checkPayment(checkout.payment_id);
 			const status = res.payment.status;
 			if (status === 'paid') {
-				checkResult = 'Pembayaran lunas! VIP kamu aktif 30 hari. Selamat menikmati limit 500 juta token/minggu.';
+				checkResult = $dict.premium.paidMsg;
 				checkout = { ...checkout, status: 'paid' };
 				if (user) user = { ...user, role: 'vip' };
 			} else {
-				checkResult = `Status masih "${status}" (gateway: ${res.gateway_status ?? '-'}). Selesaikan pembayaran dulu, lalu cek lagi.`;
+				checkResult = $dict.premium.stillPending(status, res.gateway_status ?? '-');
 			}
 			payments = await listMyPayments();
 		} catch (e) {
-			checkResult = e instanceof ApiError ? e.message : 'Gagal mengecek status.';
+			checkResult = e instanceof ApiError ? e.message : $dict.premium.checkError;
 		} finally {
 			checking = false;
 		}
@@ -80,37 +84,32 @@
 </script>
 
 <svelte:head>
-	<title>Premium VIP — AiSenpai</title>
+	<title>{$dict.premium.title}</title>
 </svelte:head>
 
-<div class="container">
-	<h1>Premium VIP</h1>
-	<p class="muted">
-		Limit 500 juta token/minggu, tanpa batas panjang pesan dan jumlah pesan per conversation.
-	</p>
+<div class="container narrow">
+	<h1>{$dict.premium.heading}</h1>
+	<p class="muted">{$dict.premium.subtitle}</p>
 
 	{#if user?.role === 'vip'}
-		<p class="success">Kamu sudah VIP. Terima kasih! 🎉</p>
+		<p class="success">{$dict.premium.alreadyVip}</p>
 	{:else if user?.role === 'admin'}
-		<p class="success">Kamu admin — tanpa batas pemakaian.</p>
+		<p class="success">{$dict.premium.alreadyAdmin}</p>
 	{/if}
 
 	<section class="card price-card">
-		<h2>VIP — 30 hari</h2>
+		<h2>{$dict.premium.vipTitle}</h2>
 		<p class="price">
 			<s class="muted">{formatRupiah(ORIGINAL)}</s>
 			<strong>{formatRupiah(PRICE)}</strong>
-			<span class="badge vip">Diskon 50%</span>
+			<span class="badge vip">{$dict.premium.discount}</span>
 		</p>
 		<ul>
-			<li>500 juta token/minggu (dari 50 juta)</li>
-			<li>Tanpa batas 4.000 karakter/pesan</li>
-			<li>Tanpa batas 50 pesan/conversation</li>
+			<li>{$dict.premium.feat1}</li>
+			<li>{$dict.premium.feat2}</li>
+			<li>{$dict.premium.feat3}</li>
 		</ul>
-		<p class="small muted">
-			Harga diambil dari server — yang kamu bayar selalu sesuai paket di atas. VIP aktif setelah
-			pembayaran terverifikasi (webhook Tokopay atau tombol "Cek Pembayaran" di bawah).
-		</p>
+		<p class="small muted">{$dict.premium.priceNote}</p>
 	</section>
 
 	{#if error}
@@ -119,7 +118,7 @@
 
 	{#if !checkout}
 		<section class="card">
-			<h2>Pilih metode pembayaran</h2>
+			<h2>{$dict.premium.chooseMethod}</h2>
 			<div class="channels">
 				{#each PAYMENT_CHANNELS as ch}
 					<button
@@ -131,19 +130,21 @@
 				{/each}
 			</div>
 			<button class="btn" onclick={handleCreate} disabled={creating || user?.role === 'admin'}>
-				{creating ? 'Membuat order…' : `Bayar ${formatRupiah(PRICE)} via ${channel}`}
+				{creating
+					? $dict.premium.creatingOrder
+					: $dict.premium.payButton(formatRupiah(PRICE), channel)}
 			</button>
 		</section>
 	{:else}
 		<section class="card">
-			<h2>Selesaikan pembayaran</h2>
+			<h2>{$dict.premium.checkoutTitle}</h2>
 			<p>
-				Referensi: <code>{checkout.reference}</code><br />
-				Jumlah: <b>{formatRupiah(checkout.amount_idr)}</b> via {checkout.channel}<br />
-				Status: <b>{checkout.status}</b>
+				{$dict.premium.reference}: <code>{checkout.reference}</code><br />
+				{$dict.premium.amount}: <b>{formatRupiah(checkout.amount_idr)}</b> via {checkout.channel}<br />
+				{$dict.premium.status}: <b>{checkout.status}</b>
 			</p>
 			{#if checkout.qr_url}
-				<p>Scan QR di bawah (atau buka link bayar):</p>
+				<p>{$dict.premium.scanQr}</p>
 				<!-- Bila QR gagal dimuat (mis. link dummy saat tes), sembunyikan
 				     gambarnya — link bayar di bawah tetap bisa dipakai. -->
 				<img
@@ -156,24 +157,30 @@
 				/>
 			{/if}
 			{#if checkout.va_number}
-				<p>Nomor Virtual Account: <code>{checkout.va_number}</code></p>
+				<p>{$dict.premium.vaNumber}: <code>{checkout.va_number}</code></p>
 			{/if}
 			{#if checkout.checkout_url}
-				<p><a class="btn" href={checkout.checkout_url} target="_blank" rel="noreferrer">Buka halaman bayar →</a></p>
+				<p>
+					<a class="btn" href={checkout.checkout_url} target="_blank" rel="noreferrer"
+						>{$dict.premium.openPayPage} →</a
+					>
+				</p>
 			{/if}
 			{#if checkout.expires_at}
-				<p class="small muted">Berlaku sampai: {new Date(checkout.expires_at).toLocaleString('id-ID')}</p>
+				<p class="small muted">
+					{$dict.premium.validUntil}: {fmtDateTime(checkout.expires_at)}
+				</p>
 			{/if}
 			<div class="actions">
 				<button class="btn" onclick={handleCheck} disabled={checking}>
-					{checking ? 'Mengecek…' : 'Cek Pembayaran'}
+					{checking ? $dict.premium.checking : $dict.premium.checkPayment}
 				</button>
 				<button
 					class="btn btn-ghost"
 					onclick={() => {
 						checkout = null;
 						checkResult = '';
-					}}>Buat order baru</button
+					}}>{$dict.premium.newOrder}</button
 				>
 			</div>
 			{#if checkResult}
@@ -184,10 +191,16 @@
 
 	{#if !loading && payments.length > 0}
 		<section class="card">
-			<h2>Riwayat pembayaran kamu</h2>
+			<h2>{$dict.premium.history}</h2>
 			<table class="pay-table">
 				<thead>
-					<tr><th>Referensi</th><th>Metode</th><th>Jumlah</th><th>Status</th><th>Tanggal</th></tr>
+					<tr>
+						<th>{$dict.premium.colReference}</th>
+						<th>{$dict.premium.colMethod}</th>
+						<th>{$dict.premium.colAmount}</th>
+						<th>{$dict.premium.colStatus}</th>
+						<th>{$dict.premium.colDate}</th>
+					</tr>
 				</thead>
 				<tbody>
 					{#each payments as p (p.id)}
@@ -196,7 +209,7 @@
 							<td>{p.channel}</td>
 							<td>{formatRupiah(p.amount_idr)}</td>
 							<td><span class="badge {p.status === 'paid' ? 'vip' : ''}">{p.status}</span></td>
-							<td class="small muted">{new Date(p.created_at).toLocaleDateString('id-ID')}</td>
+							<td class="small muted">{fmtDate(p.created_at)}</td>
 						</tr>
 					{/each}
 				</tbody>
@@ -206,10 +219,15 @@
 </div>
 
 <style>
-	.container {
+	.narrow {
+		max-width: 720px;
 		display: flex;
 		flex-direction: column;
 		gap: 1rem;
+	}
+	.narrow h1 {
+		font-size: 1.6rem;
+		margin: 0;
 	}
 	.price {
 		font-size: 1.6rem;
@@ -218,6 +236,10 @@
 		font-size: 1.1rem;
 		margin-right: 0.5rem;
 	}
+	.price-card ul {
+		color: var(--muted);
+		padding-left: 1.2rem;
+	}
 	.channels {
 		display: flex;
 		flex-wrap: wrap;
@@ -225,16 +247,16 @@
 		margin: 1rem 0;
 	}
 	.channel {
-		border: 1px solid var(--border);
+		border: 1px solid var(--border-strong);
 		border-radius: 999px;
 		padding: 0.5rem 1rem;
-		background: var(--bg-3);
+		background: var(--surface);
 		font-weight: 600;
 	}
 	.channel.selected {
-		border-color: var(--accent);
-		background: #2a0f11;
-		color: #fff;
+		border-color: var(--text);
+		background: var(--sidebar-hover);
+		color: var(--text);
 	}
 	.qr {
 		max-width: 260px;

@@ -1,33 +1,24 @@
 <script lang="ts">
+	// Shell minimal ala ChatGPT: tiap halaman membawa chrome-nya sendiri
+	// (ChatRoom punya sidebar+topbar, halaman lain punya layout sendiri).
+	// Layout hanya: impor CSS, inisialisasi tema + bahasa, dan modal login global.
 	import '../app.css';
-	import { page } from '$app/stores';
-	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
-	import { authUser, logout } from '$lib/api';
+	import '$lib/i18n';
+	import LoginModal from '$lib/LoginModal.svelte';
+	import '$lib/theme';
 
 	let { children }: { children: Snippet } = $props();
-
-	async function handleLogout() {
-		await logout();
-		goto('/');
-	}
 </script>
 
-<header class="topbar">
-	<a class="logo" href="/">Ai<span>Senpai</span></a>
-	<nav>
-		<a href="/chat" class:active={$page.url.pathname.startsWith('/chat')}>Chat</a>
-		<a href="/premium" class:active={$page.url.pathname === '/premium'}>Premium</a>
-		{#if $authUser}
-			<a href="/pengaturan" class:active={$page.url.pathname === '/pengaturan'}>Pengaturan</a>
-			<span class="badge {$authUser.role}">{$authUser.role}</span>
-			<button class="btn btn-ghost btn-sm" onclick={handleLogout}>Keluar</button>
-		{:else}
-			<a href="/masuk" class="btn btn-sm">Masuk</a>
-		{/if}
-	</nav>
-</header>
+<LoginModal />
 
 <main>
 	{@render children()}
 </main>
+
+<style>
+	main {
+		min-height: 100dvh;
+	}
+</style>

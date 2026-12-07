@@ -1,19 +1,71 @@
-/* AiSenpai — tema gelap (seperti Netflix/ChatGPT). Bahasa Indonesia. */
+/* AiSenpai — tema ala ChatGPT: monokrom hitam-putih-abu-abu.
+   Light default; dark lewat [data-theme="dark"] pada <html>.
+   Preferensi tema diatur modul src/lib/theme.ts (+ script inline app.html).
+   Font lewat [data-font] (src/lib/appearance.ts). */
 
-:root {
-	--bg: #0f0f12;
-	--bg-2: #17171c;
-	--bg-3: #1f1f26;
-	--surface: #1c1c22;
-	--border: #2c2c35;
-	--text: #ececf1;
-	--muted: #9a9aa5;
-	--accent: #e50914; /* merah Netflix */
-	--accent-2: #ff4d4f;
-	--green: #22c55e;
-	--amber: #f59e0b;
-	--radius: 12px;
-	--radius-sm: 8px;
+:root,
+[data-theme='light'] {
+	--bg: #fcfcfc;
+	--bg-2: #f9f9f9;
+	--sidebar-bg: #fcfcfc;
+	--sidebar-hover: #f3f3f3;
+	--surface: #ffffff;
+	--surface-2: #f9f9f9;
+	--composer-bg: #ffffff;
+	--border: #e5e5e5;
+	--border-strong: #d4d4d4;
+	--text: #0d0d0d;
+	--muted: #5d5d5d;
+	--placeholder: #8e8e8e;
+	--accent: #0d0d0d;
+	--on-accent: #ffffff;
+	--link: #2563eb;
+	--bubble-user: #f4f4f4;
+	--avatar-bg: #7a8a7d;
+	--danger: #dc2626;
+	--danger-bg: #fef2f2;
+	--danger-border: #fecaca;
+	--success: #15803d;
+	--success-bg: #f0fdf4;
+	--success-border: #bbf7d0;
+	--gold-bg: #fef9c3;
+	--gold-border: #fde047;
+	--gold-text: #854d0e;
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.05);
+	--shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.16);
+	--radius: 16px;
+	--radius-sm: 10px;
+}
+
+[data-theme='dark'] {
+	--bg: #212121;
+	--bg-2: #171717;
+	--sidebar-bg: #171717;
+	--sidebar-hover: #2f2f2f;
+	--surface: #2a2a2a;
+	--surface-2: #171717;
+	--composer-bg: #2f2f2f;
+	--border: #2f2f2f;
+	--border-strong: #424242;
+	--text: #ececec;
+	--muted: #a3a3a3;
+	--placeholder: #8e8e8e;
+	--accent: #ececec;
+	--on-accent: #171717;
+	--link: #8ab4f8;
+	--bubble-user: #2f2f2f;
+	--avatar-bg: #5c6b5e;
+	--danger: #ff6b6b;
+	--danger-bg: #2a1416;
+	--danger-border: #5b2326;
+	--success: #4ade80;
+	--success-bg: #122b1a;
+	--success-border: #1f5c33;
+	--gold-bg: #3a2a00;
+	--gold-border: #8a6d00;
+	--gold-text: #ffd75e;
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.3);
+	--shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
 
 * {
@@ -29,14 +81,30 @@ body {
 body {
 	background: var(--bg);
 	color: var(--text);
-	font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	font-family:
+		system-ui,
+		-apple-system,
+		'Segoe UI',
+		Roboto,
+		'Helvetica Neue',
+		Arial,
+		sans-serif;
 	font-size: 16px;
 	line-height: 1.55;
 	min-height: 100vh;
+	-webkit-font-smoothing: antialiased;
+}
+
+/* Font lanjutan (Pengaturan > Tampilan > Tingkat lanjut). */
+[data-font='serif'] body {
+	font-family: Georgia, 'Times New Roman', Times, serif;
+}
+[data-font='mono'] body {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 a {
-	color: #7aa5ff;
+	color: var(--link);
 	text-decoration: none;
 }
 a:hover {
@@ -54,59 +122,94 @@ button:disabled {
 	opacity: 0.5;
 	cursor: not-allowed;
 }
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+	outline: 2px solid var(--link);
+	outline-offset: 2px;
+}
 
 input,
 textarea,
 select {
 	font: inherit;
 	color: var(--text);
-	background: var(--bg-3);
-	border: 1px solid var(--border);
+	background: var(--surface);
+	border: 1px solid var(--border-strong);
 	border-radius: var(--radius-sm);
 	padding: 0.6rem 0.8rem;
 	width: 100%;
 }
+input::placeholder,
+textarea::placeholder {
+	color: var(--placeholder);
+}
 input:focus,
 textarea:focus,
 select:focus {
-	outline: 2px solid var(--accent);
-	outline-offset: 0;
-	border-color: var(--accent);
+	outline: none;
+	border-color: var(--text);
 }
 
+/* Tombol utama ala ChatGPT: hitam (light) / putih (dark). */
 .btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	gap: 0.5rem;
 	background: var(--accent);
-	color: #fff;
+	color: var(--on-accent);
 	font-weight: 600;
 	padding: 0.65rem 1.25rem;
 	border-radius: 999px;
-	border: none;
-	transition: background 0.15s;
+	border: 1px solid transparent;
+	transition:
+		background 0.15s,
+		opacity 0.15s;
 }
 .btn:hover {
-	background: var(--accent-2);
+	opacity: 0.85;
 	text-decoration: none;
 }
 .btn-ghost {
-	background: var(--bg-3);
+	background: var(--surface);
 	color: var(--text);
-	border: 1px solid var(--border);
+	border: 1px solid var(--border-strong);
 }
 .btn-ghost:hover {
-	background: var(--surface);
+	background: var(--sidebar-hover);
+	opacity: 1;
 }
 .btn-danger {
-	background: #3a1518;
-	color: #ff6b6b;
-	border: 1px solid #5b2326;
+	background: var(--danger-bg);
+	color: var(--danger);
+	border: 1px solid var(--danger-border);
 }
 .btn-sm {
 	padding: 0.4rem 0.9rem;
 	font-size: 0.9rem;
+}
+
+/* Tombol ikon bulat (hamburger, tutup sidebar, + , kirim). */
+.icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 2.25rem;
+	height: 2.25rem;
+	border-radius: 999px;
+	color: var(--muted);
+	flex-shrink: 0;
+}
+.icon-btn:hover {
+	background: var(--sidebar-hover);
+	color: var(--text);
+}
+.icon-btn svg {
+	width: 1.25rem;
+	height: 1.25rem;
 }
 
 .card {
@@ -123,16 +226,16 @@ select:focus {
 	font-size: 0.85rem;
 }
 .error {
-	color: #ff6b6b;
-	background: #2a1416;
-	border: 1px solid #5b2326;
+	color: var(--danger);
+	background: var(--danger-bg);
+	border: 1px solid var(--danger-border);
 	border-radius: var(--radius-sm);
 	padding: 0.6rem 0.8rem;
 }
 .success {
-	color: #4ade80;
-	background: #122b1a;
-	border: 1px solid #1f5c33;
+	color: var(--success);
+	background: var(--success-bg);
+	border: 1px solid var(--success-border);
 	border-radius: var(--radius-sm);
 	padding: 0.6rem 0.8rem;
 }
@@ -144,19 +247,19 @@ select:focus {
 	letter-spacing: 0.04em;
 	padding: 0.15rem 0.5rem;
 	border-radius: 999px;
-	background: var(--bg-3);
+	background: var(--surface-2);
 	border: 1px solid var(--border);
 	color: var(--muted);
 }
 .badge.vip {
-	background: #3a2a00;
-	border-color: #8a6d00;
-	color: #ffd75e;
+	background: var(--gold-bg);
+	border-color: var(--gold-border);
+	color: var(--gold-text);
 }
 .badge.admin {
-	background: #2a0a0a;
-	border-color: #8a1d1d;
-	color: #ff6b6b;
+	background: var(--danger-bg);
+	border-color: var(--danger-border);
+	color: var(--danger);
 }
 .badge.free {
 	color: var(--muted);
@@ -166,44 +269,6 @@ select:focus {
 	max-width: 960px;
 	margin: 0 auto;
 	padding: 1.5rem 1rem 3rem;
-}
-
-.topbar {
-	display: flex;
-	align-items: center;
-	gap: 1rem;
-	padding: 0.75rem 1rem;
-	border-bottom: 1px solid var(--border);
-	background: var(--bg-2);
-	position: sticky;
-	top: 0;
-	z-index: 10;
-}
-.topbar .logo {
-	font-weight: 800;
-	font-size: 1.25rem;
-	color: var(--text);
-}
-.topbar .logo span {
-	color: var(--accent);
-}
-.topbar nav {
-	display: flex;
-	gap: 0.25rem;
-	margin-left: auto;
-	align-items: center;
-	flex-wrap: wrap;
-}
-.topbar nav a {
-	color: var(--muted);
-	padding: 0.4rem 0.7rem;
-	border-radius: 999px;
-}
-.topbar nav a:hover,
-.topbar nav a.active {
-	color: var(--text);
-	background: var(--bg-3);
-	text-decoration: none;
 }
 
 .field {
@@ -217,7 +282,7 @@ select:focus {
 }
 
 code {
-	background: var(--bg-3);
+	background: var(--sidebar-hover);
 	padding: 0.15rem 0.4rem;
 	border-radius: 6px;
 	font-size: 0.9em;
@@ -225,8 +290,8 @@ code {
 }
 
 .progress {
-	height: 10px;
-	background: var(--bg-3);
+	height: 8px;
+	background: var(--sidebar-hover);
 	border-radius: 999px;
 	overflow: hidden;
 }
@@ -236,11 +301,58 @@ code {
 	border-radius: 999px;
 }
 
+/* Pil (segmented control) ala ChatGPT — dipakai pemilih tema. */
+.pill-group {
+	display: inline-flex;
+	background: var(--sidebar-hover);
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding: 3px;
+	gap: 2px;
+}
+.pill-group button {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.45rem;
+	padding: 0.45rem 0.9rem;
+	border-radius: 999px;
+	font-size: 0.9rem;
+	font-weight: 500;
+	color: var(--muted);
+}
+.pill-group button:hover {
+	color: var(--text);
+}
+.pill-group button.active {
+	background: var(--surface);
+	color: var(--text);
+	box-shadow: var(--shadow);
+	font-weight: 600;
+}
+.pill-group button .dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	background: var(--accent);
+	display: none;
+}
+.pill-group button.active .dot {
+	display: inline-block;
+}
+
+::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+::-webkit-scrollbar-thumb {
+	background: var(--border-strong);
+	border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+
 @media (max-width: 640px) {
-	.topbar nav a {
-		padding: 0.4rem 0.5rem;
-		font-size: 0.9rem;
-	}
 	.container {
 		padding: 1rem 0.75rem 2.5rem;
 	}

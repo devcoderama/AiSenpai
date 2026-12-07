@@ -361,6 +361,35 @@ di `schema.sql`, tidak ada di log.
     di `/etc/aisenpai/backend.env` (installer mempertahankan env
     lama — tidak ikut berubah) + restart service. `chat.` sudah
     tidak terpasang di project Vercel — mati bila dibuka.
+    **Redesign UI web client ala ChatGPT 8 Des ~05:20 WIB
+    (permintaan Rams, "semirip mungkin"):** acuan diambil dari
+    chatgpt.com langsung — halaman publik, login Google
+    `youtube.lynk@gmail.com` (sesi sudah aktif, tanpa password),
+    dan halaman Pengaturan. Hasil: app shell sidebar 260px
+    (Obrolan baru, Cari chat, Terbaru, profil + Upgrade ke VIP),
+    top bar tenang (label kecil "Muse Spark", judul percakapan),
+    kolom chat max-w-3xl, sapaan "Dari mana kita harus mulai?"
+    (tamu) / "Siap saat Anda siap." (login), composer pil,
+    pesan user bubble abu-abu kanan, asisten teks polos +
+    markdown dasar (baru — menutup catatan lama "markdown
+    rendering belum ada"), baris aksi Salin/Bagikan/Bagus/Buruk/
+    Baca dengan lantang/Buat ulang, modal login 440px ("Selamat
+    datang kembali", Google + GitHub + email OTP), Pengaturan
+    nav-kiri (Umum/Tampilan/Personalisasi/Kelola akses/Akun),
+    **tema System/Gelap/Terang sebagai 3 kartu pratinjau**
+    (+ font + warna hex kustom), **bahasa Indonesia/English**
+    (Deteksi otomatis, localStorage, struktur siap tambah
+    bahasa), halaman Ketentuan/Privasi/Bantuan baru. Responsif:
+    rail ikon 48px saat collapse, drawer <768px, tanpa
+    overflow di 344–1920 (terverifikasi screenshot Playwright
+    lokal atas aplikasi sendiri). Logika API/auth/chat/
+    pembayaran TIDAK diubah. Yang sengaja tidak dibuat:
+    tombol Berpikir/Dikte/Suara (tidak ada dukungan backend),
+    Obrolan sementara (guest chat sudah mencakup), ganti nama
+    chat (tidak ada endpoint backend). Verifikasi: `npm run
+    check` 0 error 0 warning + `npm run build` lolos; end-to-
+    end produksi (chat nyata/OAuth/OTP/Tokopay) + cek visual
+    HP nyata masih menunggu.
     URL sementara: `aisenpai.vercel.app` (web, READY) +
     `aisenpai-teal.vercel.app` (admin, READY). Perhatian: Vercel
     Authentication aktif di `*.vercel.app` (butuh login Vercel);

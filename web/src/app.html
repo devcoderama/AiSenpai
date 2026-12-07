@@ -4,8 +4,24 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="description" content="AiSenpai — Chat AI berbasis Muse Spark. Gratis, cepat, tanpa ribet." />
-		<meta name="theme-color" content="#0f0f12" />
+		<meta name="theme-color" content="#fcfcfc" />
 		<title>AiSenpai — Chat AI</title>
+		<script>
+			// Terapkan tema sebelum paint (hindari flash) — mirror src/lib/theme.ts.
+			(function () {
+				try {
+					var pref = localStorage.getItem('aisenpai-theme') || 'system';
+					var dark =
+						pref === 'dark' ||
+						(pref !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+					document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+					var meta = document.querySelector('meta[name="theme-color"]');
+					if (meta) meta.setAttribute('content', dark ? '#212121' : '#fcfcfc');
+				} catch (e) {
+					document.documentElement.setAttribute('data-theme', 'light');
+				}
+			})();
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
