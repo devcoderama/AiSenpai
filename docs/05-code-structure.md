@@ -340,8 +340,26 @@ di `schema.sql`, tidak ada di log.
     `{"status":"ok"}` + `/api/models` 200 muse-spark available.
     Yang masih harus Rams lakukan di VPS: isi kredensial di env
     (MUSE2API_KEY, OAuth, Tokopay, SMTP), restart service, promosi
-    admin pertama via psql. Web client + admin-web deploy ke Netlify
-    (netlify.toml siap; dua site, base dir web/ dan admin-web/).
+    admin pertama via psql.
+12. ✅ Deploy web ke Vercel (8 Des 04:12–04:27 WIB, keputusan Rams):
+    `web/` + `admin-web/` pindah `adapter-netlify` ->
+    `@sveltejs/adapter-vercel` (runtime `nodejs22.x`; adapter menolak
+    build di Node 24 tanpa runtime eksplisit). Project Vercel di tim
+    `smilans' projects`: `aisenpai-web` (root `web`) +
+    `aisenpai-admin` (root `admin-web`), env `PUBLIC_API_BASE_URL`,
+    domain custom `chat.app-premium.my.id` +
+    `admin.app-premium.my.id` (CNAME `cname.vercel-dns.com`).
+    URL sementara: `aisenpai.vercel.app` (web, READY) +
+    `aisenpai-teal.vercel.app` (admin, READY). Perhatian: Vercel
+    Authentication aktif di `*.vercel.app` (butuh login Vercel);
+    custom domain dikecualikan. **Fix CORS 8 Des 04:27 WIB:**
+    backend semula hanya mengizinkan domain custom + localhost —
+    request dari `*.vercel.app` kena blokir. Sekarang CORS pakai
+    predikat: domain custom + localhost + semua `*.vercel.app`
+    (dites live: preflight dari aisenpai.vercel.app +
+    chat.app-premium.my.id lolos, origin asing ditolak). **Agar
+    fix ini hidup di VPS, Rams harus jalanin ulang one-liner
+    install (rebuild + restart).**
 
 BACKEND SELESAI (Modul 1-8): healthz, models, auth email-OTP,
 chat + limit + upstream, API key + /v1/chat/completions, OAuth

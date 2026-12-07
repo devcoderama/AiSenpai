@@ -96,24 +96,37 @@ Jalankan ulang installer yang sama — ia `fetch + reset --hard` ke
   `https://aisenpai2api.app-premium.my.id/api/payments/webhook/tokopay`.
 - Gmail OTP: pakai App Password 16 karakter (bukan password biasa).
 
-## 2. Web client + dashboard admin (Netlify)
+## 2. Web client + dashboard admin (Vercel)
 
-Keduanya SvelteKit + `adapter-netlify`, `netlify.toml` sudah ada di
-`web/` dan `admin-web/`. Di dashboard Netlify, buat dua site dari repo
-yang sama:
+Keputusan Rams 8 Des 04:12 WIB: deploy ke **Vercel**, bukan Netlify
+(usage Hobby masih longgar: bandwidth 1,26 GB/100 GB). Keduanya
+SvelteKit + `@sveltejs/adapter-vercel` (runtime `nodejs22.x` —
+adapter menolak build di Node 24 bila runtime tidak disebut
+eksplisit). Dua project di tim `smilans' projects`, dari repo yang
+sama:
 
-| Site | Base directory | Build command | Publish directory |
+| Project | Root Directory | Framework | Env var |
 |---|---|---|---|
-| Web client | `web` | `npm run build` | `build` |
-| Dashboard admin | `admin-web` | `npm run build` | `build` |
+| `aisenpai-web` | `web` | SvelteKit | `PUBLIC_API_BASE_URL=https://aisenpai2api.app-premium.my.id` |
+| `aisenpai-admin` | `admin-web` | SvelteKit | `PUBLIC_API_BASE_URL=https://aisenpai2api.app-premium.my.id` |
 
-Env var di masing-masing site (bila bukan default):
+URL sementara (Vercel Authentication aktif di `*.vercel.app` —
+butuh login Vercel; custom domain dikecualikan):
 
-- `PUBLIC_API_BASE_URL=https://aisenpai2api.app-premium.my.id`
+- Web client: `https://aisenpai.vercel.app`
+- Dashboard admin: `https://aisenpai-teal.vercel.app`
 
-Lalu pasang custom domain: `chat.app-premium.my.id` (client) dan
-`admin.app-premium.my.id` (admin). Badge "Powered by Netlify"
-dimatikan (preferensi Rams).
+Custom domain (sudah ditambahkan ke project, tinggal arahkan DNS):
+
+| Domain | Project | CNAME target (di Cloudflare) |
+|---|---|---|
+| `chat.app-premium.my.id` | `aisenpai-web` | `cname.vercel-dns.com` |
+| `admin.app-premium.my.id` | `aisenpai-admin` | `cname.vercel-dns.com` |
+
+Di Cloudflare, pasang CNAME di atas sebagai **DNS-only (awan abu-abu)**
+dulu sampai Vercel menerbitkan sertifikat; setelah itu boleh
+diaktifkan lagi proxynya bila mau. Deploy otomatis tiap push ke
+`main` (GitHub integration).
 
 ## 3. Android
 

@@ -29,20 +29,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // CORS untuk dua hosting web (keputusan Rams 8 Des 01:42 WIB):
     // web client (chat.app-premium.my.id) + dashboard admin
-    // (admin.app-premium.my.id) — keduanya SvelteKit + Netlify, keduanya
-    // manggil API ini dari browser. Dev lokal: Vite di 5173/5174.
+    // (admin.app-premium.my.id) — keduanya SvelteKit di Vercel
+    // (keputusan Rams 8 Des 04:12 WIB), keduanya manggil API ini
+    // dari browser. Dev lokal: Vite di 5173/5174.
     // Token dikirim lewat header Authorization, bukan cookie — jadi
     // tidak perlu allow_credentials.
+    // Selain domain custom, semua origin *.vercel.app diizinkan:
+    // URL deployment Vercel punya sufiks acak per deployment
+    // (mis. aisenpai-ef19wk8r4-smilans-projects.vercel.app), jadi
+    // tidak bisa didaftar satu-satu. API tetap butuh JWT/API key
+    // untuk endpoint ber-auth; endpoint tamu memang publik by design.
     use tower_http::cors::{AllowOrigin, CorsLayer};
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::list([
-            "https://chat.app-premium.my.id".parse().unwrap(),
-            "https://admin.app-premium.my.id".parse().unwrap(),
-            "http://localhost:5173".parse().unwrap(),
-            "http://127.0.0.1:5173".parse().unwrap(),
-            "http://localhost:5174".parse().unwrap(),
-            "http://127.0.0.1:5174".parse().unwrap(),
-        ]))
+        .allow_origin(AllowOrigin::predicate(
+            |origin: &axum::http::HeaderValue, _| {
+                let Ok(origin) = origin.to_str() else {
+                    return false;
+                };
+                matches!(
+                    origin,
+                    "https://chat.app-premium.my.id"
+                        | "https://admin.app-premium.my.id"
+                        | "http://localhost:5173"
+                        | "http://127.0.0.1:5173"
+                        | "http://localhost:5174"
+                        | "http://127.0.0.1:5174"
+                ) || origin.ends_with(".vercel.app")
+            },
+        ))
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,
