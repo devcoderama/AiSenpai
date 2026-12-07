@@ -106,7 +106,7 @@ Catat setiap keputusan di sini dengan tanggal, biar tidak diulang / tidak lupa.
   - OTP dikirim via SMTP Gmail (`smtp.gmail.com:587`, App Password
     16 karakter, batas ~500 email/hari).
   - Domain API Rust `aisenpai2api.app-premium.my.id`, web
-    `chat.app-premium.my.id`.
+    `app-premium.my.id`.
   - Batas panjang chat: free max 4.000 karakter/pesan + max 50 pesan
     per conversation; VIP/admin tanpa batas di sisi kita (hanya batas
     upstream). Disimpan di `plans` (`max_message_chars`,

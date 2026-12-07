@@ -119,7 +119,7 @@ AiSenpai/
 │           ├── tokopay.rs   # signature MD5 + create order + cek status
 │           ├── billing.rs   # paid -> subscription + role vip (idempotent)
 │           └── mail.rs      # kirim OTP email (provider menyusul)
-├── web/                     # SvelteKit + Netlify — web client (chat.app-premium.my.id)
+├── web/                     # SvelteKit + Vercel — web client (app-premium.my.id)
 ├── admin-web/               # SvelteKit + Netlify — dashboard admin (admin.app-premium.my.id)
 └── android/                 # Kotlin + Jetpack Compose (rencana, belum dibuat)
 ```
@@ -240,7 +240,7 @@ GOOGLE_CLIENT_ID= / GOOGLE_CLIENT_SECRET=
 GITHUB_CLIENT_ID= / GITHUB_CLIENT_SECRET=
 TOKOPAY_MERCHANT_ID= / TOKOPAY_SECRET_KEY=
 TOKOPAY_API_URL=https://api.tokopay.id
-APP_BASE_URL=https://chat.app-premium.my.id
+APP_BASE_URL=https://app-premium.my.id
 API_BASE_URL=https://aisenpai2api.app-premium.my.id
 # SMTP Gmail untuk OTP (App Password 16 karakter, bukan password biasa)
 SMTP_HOST=smtp.gmail.com
@@ -300,7 +300,7 @@ di `schema.sql`, tidak ada di log.
    subscription habis masih TODO.
 9. ✅ Web frontend (Modul 9, selesai 02:02) — DIPISAH DUA HOSTING
    (keputusan Rams 8 Des 01:42 WIB): `web/` = web client
-   (chat.app-premium.my.id), `admin-web/` = dashboard admin
+   (app-premium.my.id), `admin-web/` = dashboard admin
    (admin.app-premium.my.id). Keduanya SvelteKit + adapter-netlify,
    tema gelap, UI Indonesia. Backend ditambah CORS untuk kedua
    domain + localhost:5173/5174 (sebelumnya tower-http cors ada di
@@ -349,6 +349,18 @@ di `schema.sql`, tidak ada di log.
     `aisenpai-admin` (root `admin-web`), env `PUBLIC_API_BASE_URL`,
     domain custom `chat.app-premium.my.id` +
     `admin.app-premium.my.id` (CNAME `cname.vercel-dns.com`).
+    **Pindah domain client 8 Des ~04:51 WIB (keputusan Rams): web
+    client pindah dari `chat.app-premium.my.id` ke apex
+    `app-premium.my.id`** — Rams sudah pasang apex di project
+    Vercel `aisenpai-web` (verified) + DNS-nya; apex terverifikasi
+    live menyajikan web client. Yang diubah di repo: default
+    `APP_BASE_URL` di `backend/src/config.rs` + `APP_BASE_URL` di
+    `deploy/install-vps.sh` -> `https://app-premium.my.id`, CORS
+    tambah `https://app-premium.my.id` (chat. tetap diizinkan),
+    dokumen diperbarui. **Rams masih harus:** ubah `APP_BASE_URL`
+    di `/etc/aisenpai/backend.env` (installer mempertahankan env
+    lama — tidak ikut berubah) + restart service. `chat.` sudah
+    tidak terpasang di project Vercel — mati bila dibuka.
     URL sementara: `aisenpai.vercel.app` (web, READY) +
     `aisenpai-teal.vercel.app` (admin, READY). Perhatian: Vercel
     Authentication aktif di `*.vercel.app` (butuh login Vercel);
@@ -370,7 +382,7 @@ deploy VPS.
 
 - Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.
 - OTP via SMTP Gmail (App Password, `smtp.gmail.com:587`).
-- Domain API `aisenpai2api.app-premium.my.id`, web `chat.app-premium.my.id`.
+- Domain API `aisenpai2api.app-premium.my.id`, web `app-premium.my.id`.
 - Batas panjang chat: free 4.000 karakter/pesan + 50 pesan/conversation,
   VIP tanpa batas di sisi kita (hanya batas upstream).
 - History tamu BOLEH pindah ke akun login (`POST /api/auth/migrate-guest`).

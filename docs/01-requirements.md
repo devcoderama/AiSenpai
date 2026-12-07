@@ -134,7 +134,7 @@ Backend ditulis **Rust** (Rams mau belajar Rust).
 ## 13. Domain (diputuskan Rams 8 Des 00:34 WIB)
 
 - **API Rust:** `https://aisenpai2api.app-premium.my.id`
-- **Web:** `https://chat.app-premium.my.id`
+- **Web:** `https://app-premium.my.id`
 - Backend Rust + web dipisah domain (API di subdomain sendiri,
   web di Netlify dengan custom domain di atas).
 

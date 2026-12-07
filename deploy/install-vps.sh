@@ -34,7 +34,7 @@ ENV_FILE="$ENV_DIR/backend.env"
 # atau memilih port kosong pertama dari daftar kandidat — supaya
 # tidak bentrok dengan proyek lain di VPS ini.
 DOMAIN_API="${DOMAIN_API:-aisenpai2api.app-premium.my.id}"
-APP_BASE_URL="https://chat.app-premium.my.id"
+APP_BASE_URL="https://app-premium.my.id"
 
 say() { echo "[aisenpai] $*"; }
 [ "$(id -u)" = "0" ] || { echo "Jalankan sebagai root (sudo)."; exit 1; }

@@ -32,7 +32,7 @@ melihat URL/key upstream, key Tokopay, atau JWT secret.
   (15 tabel, sudah dites di Postgres 16).
 
 ### 2. Web — DIPISAH DUA HOSTING (keputusan Rams 8 Des 01:42 WIB)
-- **Web client — `web/` — domain `https://chat.app-premium.my.id`:**
+- **Web client — `web/` — domain `https://app-premium.my.id`:**
   SvelteKit, adapter Netlify, hosting Netlify (preferensi Rams).
   Halaman: login (Google/GitHub/email-OTP), daftar chat, ruang chat,
   pengaturan (system prompt, model, API key, pemakaian mingguan,
@@ -91,7 +91,7 @@ melihat URL/key upstream, key Tokopay, atau JWT secret.
 
 - Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.
 - OTP via SMTP Gmail (App Password).
-- Domain API `aisenpai2api.app-premium.my.id`, web `chat.app-premium.my.id`.
+- Domain API `aisenpai2api.app-premium.my.id`, web `app-premium.my.id`.
 - Batas panjang chat: free 4.000 karakter/pesan + 50 pesan/conversation,
   VIP tanpa batas di sisi kita.
 - History tamu boleh pindah ke akun login.

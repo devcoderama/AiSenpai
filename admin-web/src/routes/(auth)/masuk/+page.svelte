@@ -135,7 +135,7 @@
 	<div class="card">
 		<h2>Login Google / GitHub</h2>
 		<p class="muted">
-			Login OAuth dialihkan ke web client (chat.app-premium.my.id) — token
+			Login OAuth dialihkan ke web client (app-premium.my.id) — token
 			dikirim ke sana, bukan ke dashboard ini. Untuk dashboard admin,
 			gunakan email + OTP di atas.
 		</p>

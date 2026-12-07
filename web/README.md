@@ -26,7 +26,7 @@ npm run build          # output ke build/
 ```
 
 Deploy ke Netlify (lihat `netlify.toml`): build command `npm run build`, publish
-directory `build`. Domain produksi: `https://chat.app-premium.my.id`. Set env
+directory `build`. Domain produksi: `https://app-premium.my.id`. Set env
 `PUBLIC_API_BASE_URL=https://aisenpai2api.app-premium.my.id` di Netlify bila belum
 jadi default.
 

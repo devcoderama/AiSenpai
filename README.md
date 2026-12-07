@@ -20,7 +20,7 @@ API dari [muse2api](https://github.com/devcoderama/muse2api)
 - **Tamu:** max 5 chat per 30 menit (IP + device_id); history tamu
   boleh pindah ke akun login.
 - **Domain:** API `aisenpai2api.app-premium.my.id`, web
-  `chat.app-premium.my.id`.
+  `app-premium.my.id`.
 - **Batas chat:** free 4.000 karakter/pesan + 50 pesan/conversation;
   VIP tanpa batas di sisi kita.
 - **API key client:** `sk-aisenpai-...`, OpenAI-compatible

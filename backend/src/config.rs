@@ -80,7 +80,7 @@ impl Config {
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(3000);
         let app_base_url = std::env::var("APP_BASE_URL")
-            .unwrap_or_else(|_| "https://chat.app-premium.my.id".to_string());
+            .unwrap_or_else(|_| "https://app-premium.my.id".to_string());
         let api_base_url = std::env::var("API_BASE_URL")
             .unwrap_or_else(|_| "https://aisenpai2api.app-premium.my.id".to_string());
         let jwt_secret = std::env::var("JWT_SECRET").map_err(|_| {

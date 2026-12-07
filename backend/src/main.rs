@@ -48,7 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 matches!(
                     origin,
-                    "https://chat.app-premium.my.id"
+                    "https://app-premium.my.id"
+                        | "https://chat.app-premium.my.id"
                         | "https://admin.app-premium.my.id"
                         | "http://localhost:5173"
                         | "http://127.0.0.1:5173"
