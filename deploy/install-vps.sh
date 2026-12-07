@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# install-vps.sh — Pemasang AiSenpai di VPS Ubuntu yang SUDAH menjalankan
+# proyek lain (SubSenpai dkk). Dirancang TIDAK bentrok (pola
+# deploy/install-vps.sh SubSenpai yang sudah terbukti):
+#   - PostgreSQL yang sudah ada dipakai bersama (role + database sendiri)
+#   - API hanya di-reverse-proxy lewat nginx yang sudah ada (satu vhost
+#     baru, tidak menyentuh situs lain); binary mendengarkan 0.0.0.0:3000
+#     (lihat CATATAN di bawah soal firewall)
+#   - User sistem, folder /opt/aisenpai, unit systemd sendiri
+#   - Rahasia HANYA di /etc/aisenpai/backend.env (mode 600), dibuat di VPS
+# Idempoten: aman dijalankan ulang untuk memperbarui ke versi terbaru.
+#
+# Pakai (di VPS, sebagai root/sudo):
+#   sudo bash install-vps.sh
+#   sudo DOMAIN_API=aisenpai2api.app-premium.my.id bash install-vps.sh
+#
+# Sesudah jalan: isi kredensial di /etc/aisenpai/backend.env
+# (MUSE2API_KEY, OAuth Google/GitHub, Tokopay, SMTP Gmail) lalu
+# `systemctl restart aisenpai-api`. JANGAN pernah paste secret di chat.
+set -euo pipefail
+
+REPO_URL="https://github.com/devcoderama/AiSenpai.git"
+SRC_DIR="/opt/aisenpai/src"
+APP_DIR="/opt/aisenpai"
+ENV_DIR="/etc/aisenpai"
+ENV_FILE="$ENV_DIR/backend.env"
+API_PORT="3000"
+DOMAIN_API="${DOMAIN_API:-aisenpai2api.app-premium.my.id}"
+APP_BASE_URL="https://chat.app-premium.my.id"
+
+say() { echo "[aisenpai] $*"; }
+[ "$(id -u)" = "0" ] || { echo "Jalankan sebagai root (sudo)."; exit 1; }
+
+echo "================ SURVEI SINGKAT ================"
+ss -tlnp 2>/dev/null | awk 'NR==1 || /:(80|443|5432|3000) /' || true
+free -m | head -2
+df -h / | tail -1
+echo "================================================"
+
+# --- 1. Paket dasar + PostgreSQL -------------------------------------
+if ! command -v psql >/dev/null 2>&1; then
+  say "Memasang PostgreSQL…"
+  apt-get update -qq --allow-releaseinfo-change
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql git curl ca-certificates openssl >/dev/null
+else
+  say "PostgreSQL sudah ada — dilewati."
+  apt-get install -y -qq git curl ca-certificates openssl >/dev/null 2>&1 || true
+fi
+systemctl enable --now postgresql >/dev/null 2>&1 || service postgresql start
+
+# --- 2. User sistem ----------------------------------------------------
+id aisenpai >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin aisenpai
+mkdir -p "$APP_DIR" "$ENV_DIR" "$APP_DIR/backups"
+
+# --- 3. Database + env (rahasia dibuat DI VPS ini, hanya sekali) -------
+FRESH_INSTALL=0
+if [ ! -f "$ENV_FILE" ]; then
+  FRESH_INSTALL=1
+  DBPASS="$(openssl rand -hex 24)"
+  JWTSECRET="$(openssl rand -hex 32)"
+  OTPPEPPER="$(openssl rand -hex 32)"
+  sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL
+do \$\$ begin
+  if not exists (select from pg_roles where rolname = 'aisenpai') then
+    create role aisenpai login password '$DBPASS';
+  else
+    alter role aisenpai password '$DBPASS';
+  end if;
+end \$\$;
+SQL
+  sudo -u postgres psql -tAc "select 1 from pg_database where datname='aisenpai'" | grep -q 1 \
+    || sudo -u postgres createdb --owner=aisenpai aisenpai
+  cat > "$ENV_FILE" <<EOF
+# AiSenpai backend env — HANYA di server ini (mode 600). JANGAN commit.
+PORT=$API_PORT
+DATABASE_URL=postgres://aisenpai:$DBPASS@127.0.0.1:5432/aisenpai?sslmode=disable
+APP_BASE_URL=$APP_BASE_URL
+API_BASE_URL=https://$DOMAIN_API
+MUSE2API_BASE_URL=https://muse2api.app-premium.my.id
+MUSE2API_KEY=
+JWT_SECRET=$JWTSECRET
+OTP_PEPPER=$OTPPEPPER
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+TOKOPAY_MERCHANT_ID=
+TOKOPAY_SECRET_KEY=
+TOKOPAY_API_URL=https://api.tokopay.id
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+EOF
+  chmod 600 "$ENV_FILE"
+  say "Database + env dibuat (rahasia hanya tersimpan di $ENV_FILE)."
+else
+  say "Env sudah ada — database & rahasia lama dipertahankan."
+fi
+
+# --- 4. Rust toolchain --------------------------------------------------
+# Profil minimal (rustc + cargo saja). Build release butuh ~2 GB RAM
+# dan beberapa menit di VPS kecil — itu normal.
+if [ ! -x "$HOME/.cargo/bin/cargo" ] && ! command -v cargo >/dev/null 2>&1; then
+  say "Memasang Rust (rustup, profil minimal)…"
+  curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+  sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable >/dev/null
+  rm -f /tmp/rustup-init.sh
+fi
+export PATH="$HOME/.cargo/bin:$PATH"
+say "cargo: $(cargo --version)"
+
+# --- 5. Sumber + build ---------------------------------------------------
+if [ -d "$SRC_DIR/.git" ]; then
+  say "Memperbarui sumber…"
+  git config --global --add safe.directory "$SRC_DIR" 2>/dev/null || true
+  # fetch + reset --hard (bukan pull): klon dangkal terbukti bisa
+  # menjawab "Already up to date" padahal origin/main sudah maju.
+  git -C "$SRC_DIR" fetch --depth 200 origin main
+  git -C "$SRC_DIR" checkout -f main 2>/dev/null || git -C "$SRC_DIR" checkout -f -b main origin/main
+  git -C "$SRC_DIR" reset --hard origin/main
+  say "Sumber kini di commit: $(git -C "$SRC_DIR" log --oneline -1)"
+else
+  say "Mengkloning repo (PRIVATE — VPS harus sudah punya akses GitHub)…"
+  if ! git clone --depth 50 "$REPO_URL" "$SRC_DIR"; then
+    echo "GAGAL clone. Repo AiSenpai Private — pastikan VPS ini bisa git clone"
+    echo "(mis. 'gh auth login' sudah jalan, atau deploy key terpasang), lalu"
+    echo "jalankan ulang installer ini."
+    exit 1
+  fi
+fi
+say "Membangun binary release (bisa beberapa menit)…"
+(cd "$SRC_DIR/backend" && cargo build --release --locked)
+cp "$SRC_DIR/backend/target/release/aisenpai-server" "$APP_DIR/aisenpai-server"
+chown -R aisenpai:aisenpai "$APP_DIR"
+
+# --- 6. Skema database (idempoten — aman diulang) ------------------------
+say "Menerapkan skema database…"
+set -a; . "$ENV_FILE"; set +a
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SRC_DIR/backend/schema.sql"
+say "Skema OK (15 tabel + seed muse-spark & paket VIP)."
+
+# --- 7. systemd -----------------------------------------------------------
+cp "$SRC_DIR/deploy/systemd/aisenpai-api.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now aisenpai-api >/dev/null 2>&1 || true
+systemctl restart aisenpai-api
+
+# --- 8. Backup harian (pg_dump lokal, simpan 7 hari) ----------------------
+cat > /etc/cron.daily/aisenpai-backup <<'EOF'
+#!/bin/sh
+# Backup harian AiSenpai (pg_dump + gzip, simpan 7 hari).
+# Naik ke R2/S3 masih TODO — untuk sekarang lokal di /opt/aisenpai/backups.
+set -e
+OUT="/opt/aisenpai/backups/aisenpai-$(date +%F).sql.gz"
+sudo -u postgres pg_dump aisenpai | gzip > "$OUT"
+chmod 600 "$OUT"
+find /opt/aisenpai/backups -name 'aisenpai-*.sql.gz' -mtime +7 -delete
+EOF
+chmod +x /etc/cron.daily/aisenpai-backup
+chown -R aisenpai:aisenpai "$APP_DIR/backups"
+
+# --- 9. Vhost nginx + HTTPS (hanya menambah — tidak mengubah situs lain) --
+if [ -n "$DOMAIN_API" ]; then
+  if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ]; then
+    if grep -qs "aisenpai-vhost-v1" /etc/nginx/sites-available/aisenpai-api 2>/dev/null; then
+      say "Vhost $DOMAIN_API (v1) sudah ada — dilewati."
+    else
+      mkdir -p /var/www/html
+      cat > /etc/nginx/sites-available/aisenpai-api <<EOF
+# aisenpai-vhost-v1
+server {
+    listen 80;
+    server_name $DOMAIN_API;
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:$API_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        # SSE streaming chat bisa lama.
+        proxy_read_timeout 300s;
+    }
+}
+EOF
+      ln -sf /etc/nginx/sites-available/aisenpai-api /etc/nginx/sites-enabled/aisenpai-api
+      nginx -t && systemctl reload nginx
+      say "Vhost nginx (v1) untuk $DOMAIN_API ditulis & nginx dimuat ulang."
+    fi
+    # Sertifikat HTTPS (Let's Encrypt) via webroot — certbot TIDAK
+    # mengutak-atik blok nginx; blok 443 ditulis installer sendiri.
+    # TANPA redirect paksa HTTP→HTTPS di origin: kombinasi redirect +
+    # Cloudflare Flexible = putaran redirect tak berujung (pelajaran
+    # SubSenpai 23 Nov 2026).
+    if [ ! -d "/etc/letsencrypt/live/$DOMAIN_API" ]; then
+      say "Menerbitkan sertifikat HTTPS untuk $DOMAIN_API (Let's Encrypt)…"
+      if ! command -v certbot >/dev/null 2>&1; then
+        apt-get update -qq >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot >/dev/null 2>&1 || true
+      fi
+      if command -v certbot >/dev/null 2>&1; then
+        certbot certonly --webroot -w /var/www/html -d "$DOMAIN_API" --non-interactive --agree-tos --register-unsafely-without-email \
+          || say "PERINGATAN: penerbitan sertifikat gagal (DNS belum mengarah ke VPS ini?). Jalankan ulang installer setelah DNS aktif."
+      else
+        say "PERINGATAN: certbot tidak tersedia — HTTPS untuk $DOMAIN_API belum aktif."
+      fi
+    fi
+    if [ -d "/etc/letsencrypt/live/$DOMAIN_API" ]; then
+      if grep -qs "aisenpai-vhost-v1" /etc/nginx/sites-available/aisenpai-api-ssl 2>/dev/null; then
+        say "Vhost HTTPS $DOMAIN_API (v1) sudah ada — dilewati."
+      else
+        cat > /etc/nginx/sites-available/aisenpai-api-ssl <<EOF
+# aisenpai-vhost-v1
+server {
+    listen 443 ssl;
+    server_name $DOMAIN_API;
+    ssl_certificate /etc/letsencrypt/live/$DOMAIN_API/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN_API/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:$API_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+    }
+}
+EOF
+        ln -sf /etc/nginx/sites-available/aisenpai-api-ssl /etc/nginx/sites-enabled/aisenpai-api-ssl
+        nginx -t && systemctl reload nginx
+        say "Vhost HTTPS (v1) untuk $DOMAIN_API ditulis & nginx dimuat ulang."
+      fi
+      mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+      printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+      chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+    fi
+  else
+    say "nginx tidak terdeteksi — vhost dilewati (atur manual: proxy ke 127.0.0.1:$API_PORT)."
+  fi
+fi
+
+# --- 10. Cek kesehatan -----------------------------------------------------
+OK=0
+for _ in $(seq 1 15); do
+  if curl -fsS "http://127.0.0.1:$API_PORT/healthz" >/dev/null 2>&1; then OK=1; break; fi
+  sleep 2
+done
+echo "================ LAPORAN ================"
+systemctl is-active aisenpai-api postgresql || true
+ss -tlnp 2>/dev/null | grep -E ':(5432|3000) ' || true
+if [ "$OK" = "1" ]; then
+  say "API HIDUP: http://127.0.0.1:$API_PORT/healthz menjawab OK."
+else
+  say "API BELUM MENJAWAB — 20 baris jurnal terakhir:"
+  journalctl -u aisenpai-api -n 20 --no-pager || true
+fi
+echo
+echo "LANGKAH BERIKUTNYA (di VPS):"
+echo "  1. Isi kredensial di $ENV_FILE (mode 600, JANGAN paste di chat):"
+echo "     MUSE2API_KEY, GOOGLE_CLIENT_ID/SECRET, GITHUB_CLIENT_ID/SECRET,"
+echo "     TOKOPAY_MERCHANT_ID/SECRET, SMTP_USER + SMTP_PASS (App Password Gmail)."
+echo "  2. systemctl restart aisenpai-api"
+echo "  3. Promosikan admin pertama (ganti email):"
+echo "     sudo -u postgres psql -d aisenpai -c \"UPDATE users SET role='admin' WHERE email='kamu@contoh.id';\""
+echo "  4. DNS: A record $DOMAIN_API -> IP VPS ini (bila belum)."
+echo "     Lalu jalankan ulang installer ini untuk menerbitkan sertifikat HTTPS."
+echo "  5. Uji dari luar: curl https://$DOMAIN_API/healthz  (harus {\"status\":\"ok\"})"
+echo "CATATAN: binary mendengarkan 0.0.0.0:3000 — bila firewall VPS"
+echo "membuka port itu ke internet, API bisa diakses langsung tanpa TLS."
+echo "Disarankan blokir port 3000 dari luar (hanya nginx :80/:443 terbuka)."
+echo "Selesai. Tempel seluruh keluaran ini kembali ke Muse."

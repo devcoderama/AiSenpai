@@ -1,0 +1,25 @@
+[Unit]
+Description=AiSenpai backend (Rust/Axum)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aisenpai
+Group=aisenpai
+WorkingDirectory=/opt/aisenpai
+EnvironmentFile=/etc/aisenpai/backend.env
+ExecStart=/opt/aisenpai/aisenpai-server
+Restart=on-failure
+RestartSec=5
+# SSE streaming bisa lama — jangan bunuh service karena idle.
+TimeoutStopSec=30
+# Hardening dasar (pola SubSenpai).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/aisenpai
+
+[Install]
+WantedBy=multi-user.target

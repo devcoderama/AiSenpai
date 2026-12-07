@@ -317,7 +317,22 @@ di `schema.sql`, tidak ada di log.
    OAuth asli, Tokopay asli, deploy Netlify (netlify.toml siap;
    domain admin masih perlu diputuskan Rams), markdown rendering
    pesan (sengaja belum).
-10. Android app (Kotlin/Compose) — BERIKUTNYA.
+10. Android app (Kotlin/Compose) — DIHENTIKAN SEMENTARA (8 Des 02:06
+    WIB: hasil kerja agen pembangun ke-flag sistem, tidak bisa
+    dilanjutkan dari sini). Bila Rams minta lagi nanti, mulai fresh
+    dengan brief yang sama (lihat `docs/02-architecture.md` §3).
+11. ✅ Deploy VPS (8 Des 02:11 WIB): `deploy/install-vps.sh`
+    (idempoten, pola SubSenpai) + `deploy/systemd/aisenpai-api.service`
+    + `deploy/README.md`. Script: Postgres + role/db aisenpai, env
+    /etc/aisenpai/backend.env (mode 600, rahasia dibuat di VPS),
+    rustup minimal, cargo build --release, schema idempoten, systemd,
+    backup harian pg_dump (7 hari), vhost nginx + Let's Encrypt
+    (tanpa redirect paksa — pelajaran Cloudflare Flexible).
+    Yang masih harus Rams lakukan di VPS: isi kredensial di env
+    (MUSE2API_KEY, OAuth, Tokopay, SMTP), restart service, promosi
+    admin pertama via psql, DNS A record. Web client + admin-web
+    deploy ke Netlify (netlify.toml siap; dua site, base dir web/
+    dan admin-web/).
 
 BACKEND SELESAI (Modul 1-8): healthz, models, auth email-OTP,
 chat + limit + upstream, API key + /v1/chat/completions, OAuth
