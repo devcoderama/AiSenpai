@@ -277,7 +277,33 @@ di `schema.sql`, tidak ada di log.
    Tanpa kredensial di env -> 500 "belum dikonfigurasi". Tokopay
    ASLI belum dites — butuh merchant ID + secret Rams di env VPS
    (jangan pernah paste di chat).
-8. Admin endpoints + audit log — BERIKUTNYA.
+   Perbaikan sesudah push cfc91bae (8 Des ~01:45 WIB, belum di-push):
+   route duplikat di mod.rs dihapus, error compile di payments.rs
+   (closure async) diperbaiki, + `GET /api/payments` (daftar payment
+   milik user) — dites ulang live lawan dummy, semua skenario lolos.
+8. ✅ Admin endpoints + audit log (Modul 8, selesai 01:42).
+   `GET /api/admin/users` (cari email + paginasi), `POST
+   /api/admin/users/:id/role` (admin/vip/free, dicatat audit log;
+   admin tidak bisa ubah role sendiri), `GET /api/admin/payments`,
+   `GET /api/admin/usage` (agregat per role minggu ini), `GET
+   /api/admin/audit-logs` (tambahan modul 8). Tanpa token -> 401,
+   bukan admin -> 403 (variant Forbidden baru). Bootstrap admin
+   pertama lewat psql (`UPDATE users SET role='admin'`). Bug
+   ketemu saat tes: kolom pemakaian bernama `total_tokens` (bukan
+   `total_tokens_estimated`); `SUM(bigint)` di Postgres hasilnya
+   NUMERIC -> harus `::bigint`; `#[serde(flatten)]` di query
+   pagination gagal parse `limit=1` (string) -> field ditulis
+   eksplisit. Catatan: ubah role ke vip secara manual TIDAK
+   membuat subscription (tanpa masa berlaku) — VIP dari pembayaran
+   yang punya subscription 30 hari; job penurunan VIP saat
+   subscription habis masih TODO.
+9. Web frontend (SvelteKit/Netlify) — BERIKUTNYA.
+10. Android app (Kotlin/Compose).
+
+BACKEND SELESAI (Modul 1-8): healthz, models, auth email-OTP,
+chat + limit + upstream, API key + /v1/chat/completions, OAuth
+Google + GitHub, Tokopay, admin + audit log. Sisa: web, Android,
+deploy VPS.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

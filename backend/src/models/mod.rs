@@ -722,3 +722,222 @@ pub async fn record_webhook_event(
     .await?;
     Ok(result.rows_affected() > 0)
 }
+
+// ---------------------------------------------------------------------------
+// Modul 8: Admin — daftar user, ubah role, daftar payment, agregat
+// pemakaian, audit log. Semua query di sini HANYA dipanggil handler
+// admin (role dicek extractor AdminUser).
+// ---------------------------------------------------------------------------
+
+/// Satu baris daftar user admin (dengan pemakaian minggu ini).
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct AdminUserRow {
+    pub id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub is_banned: bool,
+    pub tokens_this_week: i64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn list_users_admin(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+    search: Option<&str>,
+) -> Result<Vec<AdminUserRow>, sqlx::Error> {
+    let week = crate::services::limits::current_week_start();
+    match search {
+        Some(q) => {
+            let pattern = format!("%{q}%");
+            sqlx::query_as::<_, AdminUserRow>(
+                "SELECT u.id, u.email, u.role::text AS role, u.is_banned, \
+                 COALESCE(w.total_tokens, 0) AS tokens_this_week, u.created_at \
+                 FROM users u \
+                 LEFT JOIN user_token_usage_weekly w \
+                   ON w.user_id = u.id AND w.week_start = $4 \
+                 WHERE u.email ILIKE $3 \
+                 ORDER BY u.created_at DESC LIMIT $1 OFFSET $2",
+            )
+            .bind(limit)
+            .bind(offset)
+            .bind(pattern)
+            .bind(week)
+            .fetch_all(pool)
+            .await
+        }
+        None => {
+            sqlx::query_as::<_, AdminUserRow>(
+                "SELECT u.id, u.email, u.role::text AS role, u.is_banned, \
+                 COALESCE(w.total_tokens, 0) AS tokens_this_week, u.created_at \
+                 FROM users u \
+                 LEFT JOIN user_token_usage_weekly w \
+                   ON w.user_id = u.id AND w.week_start = $3 \
+                 ORDER BY u.created_at DESC LIMIT $1 OFFSET $2",
+            )
+            .bind(limit)
+            .bind(offset)
+            .bind(week)
+            .fetch_all(pool)
+            .await
+        }
+    }
+}
+
+/// Ubah role user. Mengembalikan (id, email, role_lama) bila user ada.
+/// Role ditulis sebagai enum (cast ::user_role) — lihat pola enum di
+/// ensure_identity.
+pub async fn update_user_role(
+    pool: &PgPool,
+    user_id: Uuid,
+    new_role: &str,
+) -> Result<Option<(Uuid, String, String)>, sqlx::Error> {
+    let old: Option<(String,)> = sqlx::query_as("SELECT role::text FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some((old_role,)) = old else {
+        return Ok(None);
+    };
+    sqlx::query("UPDATE users SET role = $2::user_role WHERE id = $1")
+        .bind(user_id)
+        .bind(new_role)
+        .execute(pool)
+        .await?;
+    let (email,): (String,) = sqlx::query_as("SELECT email FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(Some((user_id, email, old_role)))
+}
+
+/// Satu baris daftar payment admin (dengan email pemilik).
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct AdminPaymentRow {
+    pub id: Uuid,
+    pub user_email: String,
+    pub reference: String,
+    pub tokopay_trx_id: Option<String>,
+    pub channel: String,
+    pub amount_idr: i64,
+    pub plan_slug: String,
+    pub status: String,
+    pub paid_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn list_payments_admin(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<AdminPaymentRow>, sqlx::Error> {
+    sqlx::query_as::<_, AdminPaymentRow>(
+        "SELECT p.id, u.email AS user_email, p.reference, p.tokopay_trx_id, \
+         p.channel, p.amount_idr, p.plan_slug, p.status::text AS status, \
+         p.paid_at, p.created_at \
+         FROM payments p JOIN users u ON u.id = p.user_id \
+         ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
+    )
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+}
+
+/// Agregat pemakaian minggu ini, dikelompokkan per role.
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct UsageByRole {
+    pub role: String,
+    pub users: i64,
+    pub total_tokens: i64,
+}
+
+pub async fn weekly_usage_by_role(pool: &PgPool) -> Result<Vec<UsageByRole>, sqlx::Error> {
+    let week = crate::services::limits::current_week_start();
+    sqlx::query_as::<_, UsageByRole>(
+        "SELECT u.role::text AS role, COUNT(*) AS users, \
+         COALESCE(SUM(w.total_tokens), 0)::bigint AS total_tokens \
+         FROM users u \
+         LEFT JOIN user_token_usage_weekly w \
+           ON w.user_id = u.id AND w.week_start = $1 \
+         GROUP BY u.role ORDER BY u.role",
+    )
+    .bind(week)
+    .fetch_all(pool)
+    .await
+}
+
+/// Ringkasan angka minggu ini untuk dashboard admin.
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct AdminUsageSummary {
+    pub total_users: i64,
+    pub active_subscriptions: i64,
+    pub payments_paid_count: i64,
+    pub payments_paid_total_idr: i64,
+}
+
+pub async fn admin_usage_summary(pool: &PgPool) -> Result<AdminUsageSummary, sqlx::Error> {
+    let week = crate::services::limits::current_week_start();
+    sqlx::query_as::<_, AdminUsageSummary>(
+        "SELECT \
+         (SELECT COUNT(*) FROM users) AS total_users, \
+         (SELECT COUNT(*) FROM subscriptions WHERE status = 'active' AND ends_at > now()) AS active_subscriptions, \
+         (SELECT COUNT(*) FROM payments WHERE status = 'paid' AND paid_at >= $1) AS payments_paid_count, \
+         (SELECT COALESCE(SUM(amount_idr), 0)::bigint FROM payments WHERE status = 'paid' AND paid_at >= $1) AS payments_paid_total_idr",
+    )
+    .bind(week)
+    .fetch_one(pool)
+    .await
+}
+
+/// Catat satu aksi admin ke audit_logs.
+pub async fn record_audit_log(
+    pool: &PgPool,
+    actor_id: Uuid,
+    action: &str,
+    target_type: &str,
+    target_id: &str,
+    detail: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO audit_logs (actor_id, action, target_type, target_id, detail) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(actor_id)
+    .bind(action)
+    .bind(target_type)
+    .bind(target_id)
+    .bind(detail)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Satu baris audit log untuk daftar admin.
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct AuditLogRow {
+    pub id: Uuid,
+    pub actor_email: Option<String>,
+    pub action: String,
+    pub target_type: Option<String>,
+    pub target_id: Option<String>,
+    pub detail: Option<serde_json::Value>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn list_audit_logs(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<AuditLogRow>, sqlx::Error> {
+    sqlx::query_as::<_, AuditLogRow>(
+        "SELECT a.id, u.email AS actor_email, a.action, a.target_type, \
+         a.target_id, a.detail, a.created_at \
+         FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id \
+         ORDER BY a.created_at DESC LIMIT $1 OFFSET $2",
+    )
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+}

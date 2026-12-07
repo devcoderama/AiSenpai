@@ -141,6 +141,10 @@ status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
 
 ## 7. Admin — `/api/admin/*` (role admin saja)
 
+> ✅ TERIMPLEMENTASI (Modul 8, 8 Des 01:42 WIB, dites live end-to-end
+> dengan Postgres + server). `GET /api/admin/audit-logs` tambahan
+> di luar kontrak awal (untuk melihat audit log).
+
 - `GET /api/admin/users` — daftar user + role + pemakaian.
 - `POST /api/admin/users/:id/role` — ubah role (`admin`/`vip`/`free`).
 - `GET /api/admin/payments` — daftar pembayaran.

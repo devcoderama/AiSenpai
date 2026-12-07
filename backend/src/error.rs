@@ -15,6 +15,8 @@ pub enum AppError {
     BadRequest(String),
     /// 401 — belum login / token salah.
     Unauthorized,
+    /// 403 — sudah login tapi bukan admin (Modul 8).
+    Forbidden(String),
     /// 404 — resource tidak ada.
     NotFound(String),
     /// 429 — kuota token mingguan habis (login) atau jatah tamu habis.
@@ -37,6 +39,7 @@ impl IntoResponse for AppError {
                 "unauthorized",
                 "login dulu".to_string(),
             ),
+            AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "forbidden", msg),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
             AppError::QuotaExceeded => (
                 StatusCode::TOO_MANY_REQUESTS,

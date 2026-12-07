@@ -3,7 +3,8 @@
 // Modul 2: POST /api/auth/* (email OTP, refresh, logout, migrate-guest).
 // Modul 5: /api/keys (buat/daftar/cabut API key) + POST /v1/chat/completions.
 // Modul 7: /api/payments/* (Tokopay) + webhook.
-// Route lain (chat/keys/payments/admin) masih kerangka TODO.
+// Modul 8: /api/admin/* (role admin saja) + audit log.
+// Route lain (chat/keys/admin) masih kerangka TODO.
 
 use std::sync::Arc;
 
@@ -54,13 +55,6 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/keys", post(keys::create_key).get(keys::list_keys))
         .route("/api/keys/{id}", axum::routing::delete(keys::revoke_key))
         .route("/v1/chat/completions", post(openai::chat_completions))
-        .route("/api/payments/create", post(payments::create_payment))
-        .route("/api/payments/{id}", get(payments::get_payment))
-        .route("/api/payments/{id}/check", post(payments::check_payment))
-        .route(
-            "/api/payments/webhook/tokopay",
-            post(payments::tokopay_webhook),
-        )
         .route("/api/chat", post(chat::chat))
         .route("/api/conversations", get(chat::list_conversations))
         .route(
@@ -68,6 +62,19 @@ pub fn router(pool: PgPool, config: Config) -> Router {
             get(chat::get_conversation).delete(chat::delete_conversation),
         )
         .route("/api/usage", get(chat::usage))
+        .route("/api/payments/create", post(payments::create_payment))
+        .route("/api/payments", get(payments::list_payments))
+        .route("/api/payments/{id}", get(payments::get_payment))
+        .route("/api/payments/{id}/check", post(payments::check_payment))
+        .route(
+            "/api/payments/webhook/tokopay",
+            post(payments::tokopay_webhook),
+        )
+        .route("/api/admin/users", get(admin::list_users))
+        .route("/api/admin/users/{id}/role", post(admin::change_role))
+        .route("/api/admin/payments", get(admin::list_payments))
+        .route("/api/admin/usage", get(admin::usage))
+        .route("/api/admin/audit-logs", get(admin::list_audit_logs))
         .with_state(state)
 }
 
