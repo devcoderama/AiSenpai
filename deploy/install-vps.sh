@@ -173,6 +173,10 @@ say "Membangun binary release (bisa beberapa menit)…"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pkg-config libssl-dev build-essential >/dev/null 2>&1 \
   || say "PERINGATAN: gagal memasang pkg-config/libssl-dev — build mungkin gagal."
 (cd "$SRC_DIR/backend" && cargo build --release --locked)
+# Hentikan service DULU sebelum menimpa binary: binary yang sedang
+# jalan tidak bisa ditimpa (cp gagal "Text file busy" — kejadian
+# 8 Des 04:30 WIB). Service dinyalakan lagi di bagian systemd.
+systemctl stop aisenpai-api 2>/dev/null || true
 cp "$SRC_DIR/backend/target/release/aisenpai-server" "$APP_DIR/aisenpai-server"
 chown -R aisenpai:aisenpai "$APP_DIR"
 
