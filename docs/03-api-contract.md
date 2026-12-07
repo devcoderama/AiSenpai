@@ -33,10 +33,22 @@ Request: `{"email":"...","code":"123456"}`
 Response: `{"access_token":"...","refresh_token":"...","user":{"id":"...","email":"...","role":"free"}}`
 
 ### `GET /api/auth/google` dan `GET /api/auth/github`
-Mulai OAuth (redirect ke provider). Callback:
-`GET /api/auth/google/callback?code=...` (sama untuk GitHub) —
+Mulai OAuth (redirect ke provider). Query opsional:
+- `redirect=/chat` — path internal tujuan sesudah login (default
+  `/auth/callback`); URL eksternal ditolak (anti open redirect).
+- `target=web|admin` — origin penerima token (default `web`):
+  `web` -> `{APP_BASE_URL}{redirect}#access_token=...`,
+  `admin` -> `{ADMIN_BASE_URL}{redirect}#access_token=...`
+  (dipakai dashboard admin; default `https://aisenpai-teal.vercel.app`).
+  Target diikat ke `state` HMAC — menukar target sesudah start
+  membuat verifikasi state gagal. State format lama (tanpa target)
+  masih diterima sebagai `web` selama HMAC-nya valid.
+Callback: `GET /api/auth/google/callback?code=...` (sama untuk GitHub) —
 tukar code -> userinfo -> cari/buat user + identity -> balas
-access + refresh token (atau redirect ke web dengan token).
+access + refresh token di fragment URL ke origin target.
+Bila user menolak OAuth di provider: redirect ke
+`{origin target}/masuk?oauth=ditolak`; bila akun diblokir:
+`{origin target}/masuk?oauth=akun_diblokir`.
 
 ### `POST /api/auth/refresh`
 Request: `{"refresh_token":"..."}` — Response: access token baru.

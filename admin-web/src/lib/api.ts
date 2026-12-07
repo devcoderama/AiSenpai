@@ -56,6 +56,32 @@ export function clearSession(): void {
 	localStorage.removeItem(ROLE_KEY);
 }
 
+/**
+ * Simpan token dari fragment URL callback OAuth
+ * (#access_token=...&refresh_token=...) ke localStorage admin.
+ * Email + role dibaca dari klaim JWT (display-only — role efektif
+ * tetap dicek ulang ke server lewat fetchMyUsage sebelum masuk dashboard).
+ * Mengembalikan null bila fragment tidak berisi token lengkap.
+ */
+export function saveTokensFromFragment(hash: string): { email: string; role: string } | null {
+	const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+	const access = params.get('access_token');
+	const refresh = params.get('refresh_token');
+	if (!access || !refresh) return null;
+	let email = '';
+	let role = 'free';
+	try {
+		const payload = access.split('.')[1];
+		const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+		if (typeof json.email === 'string') email = json.email;
+		if (typeof json.role === 'string') role = json.role;
+	} catch {
+		/* abaikan — email/role diambil dari server sesudahnya */
+	}
+	saveSession({ accessToken: access, refreshToken: refresh, email, role });
+	return { email, role };
+}
+
 async function parseBody(res: Response): Promise<unknown> {
 	const text = await res.text();
 	if (!text) return null;

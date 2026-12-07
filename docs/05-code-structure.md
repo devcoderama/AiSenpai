@@ -120,7 +120,7 @@ AiSenpai/
 │           ├── billing.rs   # paid -> subscription + role vip (idempotent)
 │           └── mail.rs      # kirim OTP email (provider menyusul)
 ├── web/                     # SvelteKit + Vercel — web client (app-premium.my.id)
-├── admin-web/               # SvelteKit + Netlify — dashboard admin (admin.app-premium.my.id)
+├── admin-web/               # SvelteKit + Vercel — dashboard admin (aisenpai-teal.vercel.app)
 └── android/                 # Kotlin + Jetpack Compose (rencana, belum dibuat)
 ```
 
@@ -307,7 +307,7 @@ di `schema.sql`, tidak ada di log.
 9. ✅ Web frontend (Modul 9, selesai 02:02) — DIPISAH DUA HOSTING
    (keputusan Rams 8 Des 01:42 WIB): `web/` = web client
    (app-premium.my.id), `admin-web/` = dashboard admin
-   (admin.app-premium.my.id). Keduanya SvelteKit + adapter-netlify,
+   (aisenpai-teal.vercel.app). Keduanya SvelteKit + adapter-netlify,
    tema gelap, UI Indonesia. Backend ditambah CORS untuk kedua
    domain + localhost:5173/5174 (sebelumnya tower-http cors ada di
    Cargo.toml tapi layer-nya belum dipasang — browser bakal blokir).
@@ -367,6 +367,10 @@ di `schema.sql`, tidak ada di log.
     di `/etc/aisenpai/backend.env` (installer mempertahankan env
     lama — tidak ikut berubah) + restart service. `chat.` sudah
     tidak terpasang di project Vercel — mati bila dibuka.
+    **Domain admin 8 Des ~06:34 WIB (keputusan Rams, "biar aman"):
+    `admin.app-premium.my.id` dilepas dari project Vercel
+    `aisenpai-admin` — admin hanya lewat URL bawaan Vercel
+    `https://aisenpai-teal.vercel.app`.**
     **Redesign UI web client ala ChatGPT 8 Des ~05:20 WIB
     (permintaan Rams, "semirip mungkin"):** acuan diambil dari
     chatgpt.com langsung — halaman publik, login Google
@@ -469,6 +473,52 @@ Modul 10 Fase 2 (client native).
     390: login, dashboard, daftar pengguna, detail cookie —
     overflowX=false, sidebar 260px desktop / drawer mobile, kartu
     login 440px, tema + bahasa berfungsi.
+
+15. ✅ OAuth `target=admin` — login Google/GitHub dari dashboard admin
+    kembali ke dashboard (8 Des ~06:40 WIB, belum di-push): backend
+    `routes/oauth.rs` terima `?target=web|admin` di start (default
+    `web`, nilai lain 400); target diikat ke `state` HMAC (format baru
+    `{ts}.{random}.{target}.{redirect}.{hmac}`, format lama tanpa target
+    masih diterima sebagai `web` bila HMAC valid; menukar target
+    sesudah start membuat verifikasi gagal); callback redirect token
+    (fragment `#`) ke origin target — `web` ke `APP_BASE_URL`,
+    `admin` ke `ADMIN_BASE_URL` (default
+    `https://aisenpai-teal.vercel.app`, dari env, ditambahkan installer
+    ke env lama bila belum ada); error OAuth (`ditolak` /
+    `akun_diblokir`) juga ke `/masuk` origin target. Admin-web:
+    halaman callback baru `/auth/callback` (baca fragment -> simpan
+    sesi -> cek role admin ke server -> `/`), tombol OAuth login
+    memakai `?target=admin`, halaman login menampilkan error
+    `?oauth=`; `login.oauthNote` diperbarui (ID+EN). CORS: entri
+    `https://admin.app-premium.my.id` (domain dilepas 8 Des 06:34 WIB)
+    dihapus dari allowlist `main.rs`; origin admin Vercel tetap
+    diizinkan via predikat `*.vercel.app`. Login web client (semua
+    metode) + email+OTP admin tidak berubah. Verifikasi: `cargo test`
+    25/25 (11 unit test OAuth baru); e2e dummy OAuth (alur admin +
+    web + error + target tidak valid + state diubah); admin-web
+    `npm run check` 0 + `npm run build` lolos; Playwright callback
+    admin (fragment -> dashboard). Deploy: push + jalanin ulang
+    installer VPS (tambah `ADMIN_BASE_URL` + binary baru); admin-web
+    auto-deploy Vercel.
+16. ✅ Fix menu sidebar web client (8 Des ~06:45 WIB, laporan Rams,
+    DI-PUSH + DEPLOY LIVE 8 Des ~06:50 WIB, commit `f688abba`,
+    + menu "..." riwayat (Pin chat/Copy link/Delete chat) tidak bisa
+    diklik, dan email panjang keluar dari kotak popover profil.
+    Penyebab: `.menu-backdrop` (z-index 40) menutupi seluruh sidebar
+    (stacking context z-index 35) sehingga semua klik di popover
+    sidebar jatuh ke backdrop yang cuma menutup menu; email keluar
+    karena `.profile-head > div` tidak punya `min-width: 0` (flex item
+    tidak mau mengecil). Perbaikan di `web/src/lib/ChatRoom.svelte`:
+    `.menu-backdrop` z-index 40 -> 20 (di bawah sidebar, di atas konten
+    utama) + `.profile-head > div { min-width: 0 }`. Verifikasi:
+    `npm run check` 0 + `npm run build` lolos; Playwright (mock API +
+    login admin dummy, skrip
+    `~/workspace/tools/playwright-check/aisenpai-menu-check.js`)
+    12/12: keempat tombol profil navigasi benar, Pin/Copy link/Delete
+    berfungsi (clipboard + dialog confirm), email terpotong ellipsis
+    di dalam kotak. Deploy: push commit `f688abba` -> Vercel
+    `dpl_3VMJ8Z6L` READY; live terverifikasi di apex (CSS baru
+    `ChatRoom.CmgrOnSF.css` memuat kedua aturan fix).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

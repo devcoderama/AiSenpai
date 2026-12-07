@@ -66,7 +66,17 @@ export const en: Dict = {
 			`Account ${email} has role "${role}", not admin. This dashboard is for admins only.`,
 		oauthTitle: 'Google / GitHub login',
 		oauthNote:
-			'OAuth login redirects to the web client (app-premium.my.id) — the token goes there, not to this dashboard. For the admin dashboard, use email + OTP above.'
+			'Google/GitHub login returns to this dashboard — the token is no longer sent to the web client. Make sure your account has the admin role.',
+		oauthDenied: 'Login was cancelled at the provider. Try again or use email.',
+		oauthBlocked: 'This account is blocked. Contact the admin if you think this is a mistake.'
+	},
+	callback: {
+		title: 'Processing login — AiSenpai Admin',
+		processing: 'Processing login…',
+		checking: 'Checking admin role…',
+		wait: 'Please wait a moment…',
+		tokenMissing: 'No token found in the callback URL. Try logging in again.',
+		backToLogin: 'Back to the login page'
 	},
 	dashboard: {
 		title: 'Overview',

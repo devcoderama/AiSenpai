@@ -82,6 +82,9 @@ pub struct Config {
     pub database_url: String,
     pub port: u16,
     pub app_base_url: String,
+    /// Origin dashboard admin (URL bawaan Vercel). Dipakai OAuth
+    /// `target=admin`: token dikembalikan ke origin ini, bukan web.
+    pub admin_base_url: String,
     pub api_base_url: String,
     /// Rahasia JWT access token (15 menit). Wajib diisi — server tidak
     /// boleh jalan dengan secret default.
@@ -129,6 +132,8 @@ impl Config {
             .unwrap_or(3000);
         let app_base_url = std::env::var("APP_BASE_URL")
             .unwrap_or_else(|_| "https://app-premium.my.id".to_string());
+        let admin_base_url = std::env::var("ADMIN_BASE_URL")
+            .unwrap_or_else(|_| "https://aisenpai-teal.vercel.app".to_string());
         let api_base_url = std::env::var("API_BASE_URL")
             .unwrap_or_else(|_| "https://aisenpai2api.app-premium.my.id".to_string());
         let jwt_secret = std::env::var("JWT_SECRET").map_err(|_| {
@@ -227,6 +232,7 @@ impl Config {
             database_url,
             port,
             app_base_url,
+            admin_base_url,
             api_base_url,
             jwt_secret,
             otp_pepper,

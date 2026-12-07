@@ -65,7 +65,17 @@ export const id = {
 			`Akun ${email} role-nya "${role}", bukan admin. Dashboard ini hanya untuk admin.`,
 		oauthTitle: 'Login Google / GitHub',
 		oauthNote:
-			'Login OAuth dialihkan ke web client (app-premium.my.id) — token dikirim ke sana, bukan ke dashboard ini. Untuk dashboard admin, gunakan email + OTP di atas.'
+			'Login Google/GitHub kembali ke dashboard ini — token tidak lagi dialihkan ke web client. Pastikan akunmu role admin.',
+		oauthDenied: 'Login dibatalkan di provider. Coba lagi atau pakai email.',
+		oauthBlocked: 'Akun ini diblokir. Hubungi admin bila kamu merasa ini keliru.'
+	},
+	callback: {
+		title: 'Memproses login — Admin AiSenpai',
+		processing: 'Memproses login…',
+		checking: 'Memeriksa role admin…',
+		wait: 'Mohon tunggu sebentar…',
+		tokenMissing: 'Token tidak ditemukan di URL callback. Coba login lagi.',
+		backToLogin: 'Kembali ke halaman masuk'
 	},
 	dashboard: {
 		title: 'Ringkasan',

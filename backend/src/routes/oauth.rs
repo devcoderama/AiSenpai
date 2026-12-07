@@ -3,6 +3,9 @@
 //   GET /api/auth/google/callback -> tukar code -> buat sesi -> 302 ke web
 //   GET /api/auth/github          -> 302 ke GitHub
 //   GET /api/auth/github/callback -> tukar code -> buat sesi -> 302 ke web
+// Parameter `target` di start (Opsi B, 8 Des 06:37 WIB): `web` (default,
+// token kembali ke APP_BASE_URL) atau `admin` (token kembali ke
+// ADMIN_BASE_URL, dashboard admin). Target diikat ke `state` HMAC.
 //
 // Alur (authorization code grant, standar OAuth 2.0):
 //   1. Web arahkan user ke /api/auth/google (atau github).
@@ -43,6 +46,66 @@ type HmacSha256 = Hmac<Sha256>;
 #[derive(Deserialize)]
 pub struct StartQuery {
     pub redirect: Option<String>,
+    /// Origin tujuan token: "web" (default) atau "admin".
+    pub target: Option<String>,
+}
+
+/// Tujuan OAuth: origin mana yang menerima token sesudah login.
+/// - `web`: web client (default, perilaku lama).
+/// - `admin`: dashboard admin — token kembali ke ADMIN_BASE_URL.
+/// Hanya dua nilai ini yang diizinkan (allowlist); nilai lain -> 400.
+/// Target diikat ke dalam `state` HMAC supaya tidak bisa ditukar
+/// setelah start (open redirect = phishing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OAuthTarget {
+    #[default]
+    Web,
+    Admin,
+}
+
+impl OAuthTarget {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OAuthTarget::Web => "web",
+            OAuthTarget::Admin => "admin",
+        }
+    }
+}
+
+/// Validasi parameter `target` dari query start. Tanpa parameter -> `web`.
+fn validate_target(target: Option<&str>) -> AppResult<OAuthTarget> {
+    match target {
+        None => Ok(OAuthTarget::Web),
+        Some("web") => Ok(OAuthTarget::Web),
+        Some("admin") => Ok(OAuthTarget::Admin),
+        Some(other) => Err(AppError::BadRequest(format!(
+            "target tidak dikenal: {other} (yang dikenal: web, admin)"
+        ))),
+    }
+}
+
+/// Origin tujuan token sesuai target (allowlist — jangan pernah terima
+/// origin sembarangan dari client).
+fn target_base_url<'a>(
+    app_base_url: &'a str,
+    admin_base_url: &'a str,
+    target: OAuthTarget,
+) -> &'a str {
+    match target {
+        OAuthTarget::Web => app_base_url,
+        OAuthTarget::Admin => admin_base_url,
+    }
+}
+
+/// URL sukses OAuth: {base}{redirect}#access_token=...&refresh_token=...
+/// Token di fragment (#), bukan query — tidak masuk log server.
+fn oauth_success_url(base: &str, redirect: &str, access: &str, refresh: &str) -> String {
+    format!("{base}{redirect}#access_token={access}&refresh_token={refresh}")
+}
+
+/// URL error OAuth: {base}/masuk?oauth={alasan}.
+fn oauth_error_url(base: &str, reason: &str) -> String {
+    format!("{base}/masuk?oauth={reason}")
 }
 
 #[derive(Deserialize)]
@@ -54,8 +117,13 @@ pub struct CallbackQuery {
 
 // ---------------------------------------------------------------------------
 // `state` — token anti-CSRF yang ditandatangani sendiri (tanpa tabel).
-// Format: "{timestamp}.{random_hex}.{redirect}.{hmac_hex}"
-// HMAC-SHA256 memakai JWT_SECRET; berlaku 10 menit.
+// Format BARU: "{timestamp}.{random_hex}.{target}.{redirect}.{hmac_hex}"
+// HMAC-SHA256 memakai JWT_SECRET; berlaku 10 menit. Target ikut
+// di-HMAC supaya tidak bisa ditukar setelah start.
+// Format LAMA ("{ts}.{random}.{redirect}.{hmac}", tanpa target) masih
+// diterima dan diperlakukan sebagai `web` — tapi HANYA bila HMAC-nya
+// valid menurut skema lama. Redirect boleh mengandung '.', jadi
+// bagian tengah (redirect) digabung kembali saat verifikasi.
 // ---------------------------------------------------------------------------
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -75,10 +143,17 @@ fn from_hex(s: &str) -> AppResult<Vec<u8>> {
         .collect()
 }
 
-fn sign_state(secret: &str, redirect: &str) -> AppResult<String> {
+/// Hasil verifikasi `state`: redirect tujuan + target origin.
+#[derive(Debug)]
+pub struct VerifiedState {
+    pub redirect: String,
+    pub target: OAuthTarget,
+}
+
+fn sign_state(secret: &str, target: OAuthTarget, redirect: &str) -> AppResult<String> {
     let ts = Utc::now().timestamp();
     let random: [u8; 16] = rand::thread_rng().gen();
-    let payload = format!("{ts}.{}.{redirect}", to_hex(&random));
+    let payload = format!("{ts}.{}.{}.{redirect}", to_hex(&random), target.as_str());
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .map_err(|e| AppError::Internal(format!("gagal siapkan HMAC: {e}")))?;
     mac.update(payload.as_bytes());
@@ -88,20 +163,37 @@ fn sign_state(secret: &str, redirect: &str) -> AppResult<String> {
     ))
 }
 
-/// Periksa `state` dari callback. Mengembalikan redirect tujuan bila valid.
-fn verify_state(secret: &str, state: &str) -> AppResult<String> {
+/// Periksa `state` dari callback. Mengembalikan redirect + target bila valid.
+fn verify_state(secret: &str, state: &str) -> AppResult<VerifiedState> {
     let parts: Vec<&str> = state.split('.').collect();
-    if parts.len() != 4 {
+    if parts.len() < 4 {
         return Err(AppError::BadRequest("state tidak valid".to_string()));
     }
-    let (ts, random_hex, redirect, sig_hex) = (parts[0], parts[1], parts[2], parts[3]);
+    let (ts, random_hex, sig_hex) = (parts[0], parts[1], parts[parts.len() - 1]);
     let ts: i64 = ts
         .parse()
         .map_err(|_| AppError::BadRequest("state tidak valid".to_string()))?;
     if Utc::now().timestamp() - ts > 10 * 60 || ts > Utc::now().timestamp() + 60 {
         return Err(AppError::BadRequest("state sudah kedaluwarsa".to_string()));
     }
-    let payload = format!("{ts}.{random_hex}.{redirect}");
+    // Format baru bila bagian ke-3 adalah target yang dikenal (redirect
+    // lama selalu berawalan '/', target tidak — jadi tidak ambigu).
+    let (target, redirect, payload) = if parts.len() >= 5
+        && (parts[2] == "web" || parts[2] == "admin")
+    {
+        let target = if parts[2] == "admin" {
+            OAuthTarget::Admin
+        } else {
+            OAuthTarget::Web
+        };
+        let redirect = parts[3..parts.len() - 1].join(".");
+        let payload = format!("{ts}.{random_hex}.{}.{redirect}", parts[2]);
+        (target, redirect, payload)
+    } else {
+        let redirect = parts[2..parts.len() - 1].join(".");
+        let payload = format!("{ts}.{random_hex}.{redirect}");
+        (OAuthTarget::Web, redirect, payload)
+    };
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .map_err(|e| AppError::Internal(format!("gagal siapkan HMAC: {e}")))?;
     mac.update(payload.as_bytes());
@@ -109,7 +201,7 @@ fn verify_state(secret: &str, state: &str) -> AppResult<String> {
     // verify_slice membandingkan dalam waktu konstan (anti timing attack).
     mac.verify_slice(&expected)
         .map_err(|_| AppError::BadRequest("state tidak valid".to_string()))?;
-    Ok(redirect.to_string())
+    Ok(VerifiedState { redirect, target })
 }
 
 /// Redirect tujuan harus path internal web ("/chat", "/auth/callback") —
@@ -149,13 +241,19 @@ async fn finish_oauth_login(
     provider: &str,
     provider_sub: &str,
     email: &str,
+    target: OAuthTarget,
     redirect: &str,
 ) -> AppResult<Response> {
+    let base = target_base_url(
+        &state.config.app_base_url,
+        &state.config.admin_base_url,
+        target,
+    );
     let email = email.trim().to_lowercase();
     let user = models::find_or_create_user_by_email(&state.pool, &email).await?;
     if user.is_banned {
-        // Akun diblokir: arahkan kembali ke halaman masuk dengan pesan.
-        let url = format!("{}/masuk?oauth=akun_diblokir", state.config.app_base_url);
+        // Akun diblokir: arahkan kembali ke halaman masuk origin target.
+        let url = oauth_error_url(base, "akun_diblokir");
         return Ok(Redirect::to(&url).into_response());
     }
     models::ensure_identity(&state.pool, user.id, provider, provider_sub, &email).await?;
@@ -165,11 +263,18 @@ async fn finish_oauth_login(
         .map(|s| s.to_string());
     let (access, refresh) = issue_tokens(state, &user, device_id.as_deref()).await?;
     // Token di fragment (#): tidak terkirim ke server, tidak masuk log.
-    let url = format!(
-        "{}{redirect}#access_token={access}&refresh_token={refresh}",
-        state.config.app_base_url
-    );
+    let url = oauth_success_url(base, redirect, &access, &refresh);
     Ok(Redirect::to(&url).into_response())
+}
+
+/// Target dari `state` di cabang error callback (provider mengembalikan
+/// `error`, biasanya beserta `state`). Bila state tidak ada/tidak valid,
+/// fallback ke `web` — aman karena error tidak membawa token.
+fn target_from_error_state(secret: &str, state_param: Option<&str>) -> OAuthTarget {
+    state_param
+        .and_then(|s| verify_state(secret, s).ok())
+        .map(|v| v.target)
+        .unwrap_or_default()
 }
 
 fn http_client() -> AppResult<reqwest::Client> {
@@ -189,8 +294,9 @@ pub async fn google_start(
 ) -> AppResult<Response> {
     let cfg = &state.config.oauth.google;
     let (client_id, _secret) = require_creds(cfg, "Google")?;
+    let target = validate_target(q.target.as_deref())?;
     let redirect = validate_redirect(q.redirect.as_deref())?;
-    let signed = sign_state(&state.config.jwt_secret, &redirect)?;
+    let signed = sign_state(&state.config.jwt_secret, target, &redirect)?;
     let mut url = reqwest::Url::parse(&cfg.auth_url)
         .map_err(|e| AppError::Internal(format!("GOOGLE_AUTH_URL salah: {e}")))?;
     url.query_pairs_mut()
@@ -209,7 +315,13 @@ pub async fn google_callback(
 ) -> AppResult<Response> {
     if let Some(err) = q.error {
         tracing::warn!("Google OAuth ditolak user: {err}");
-        let url = format!("{}/masuk?oauth=ditolak", state.config.app_base_url);
+        let target = target_from_error_state(&state.config.jwt_secret, q.state.as_deref());
+        let base = target_base_url(
+            &state.config.app_base_url,
+            &state.config.admin_base_url,
+            target,
+        );
+        let url = oauth_error_url(base, "ditolak");
         return Ok(Redirect::to(&url).into_response());
     }
     let code = q
@@ -218,7 +330,7 @@ pub async fn google_callback(
     let state_param = q
         .state
         .ok_or_else(|| AppError::BadRequest("state tidak ada".to_string()))?;
-    let redirect = verify_state(&state.config.jwt_secret, &state_param)?;
+    let verified = verify_state(&state.config.jwt_secret, &state_param)?;
     let cfg = &state.config.oauth.google;
     let (client_id, client_secret) = require_creds(cfg, "Google")?;
 
@@ -277,7 +389,7 @@ pub async fn google_callback(
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::Internal("Google tidak mengembalikan sub".to_string()))?;
 
-    finish_oauth_login(&state, &headers, "google", sub, email, &redirect).await
+    finish_oauth_login(&state, &headers, "google", sub, email, verified.target, &verified.redirect).await
 }
 
 // ---------------------------------------------------------------------------
@@ -290,8 +402,9 @@ pub async fn github_start(
 ) -> AppResult<Response> {
     let cfg = &state.config.oauth.github;
     let (client_id, _secret) = require_creds(cfg, "GitHub")?;
+    let target = validate_target(q.target.as_deref())?;
     let redirect = validate_redirect(q.redirect.as_deref())?;
-    let signed = sign_state(&state.config.jwt_secret, &redirect)?;
+    let signed = sign_state(&state.config.jwt_secret, target, &redirect)?;
     let mut url = reqwest::Url::parse(&cfg.auth_url)
         .map_err(|e| AppError::Internal(format!("GITHUB_AUTH_URL salah: {e}")))?;
     url.query_pairs_mut()
@@ -309,7 +422,13 @@ pub async fn github_callback(
 ) -> AppResult<Response> {
     if let Some(err) = q.error {
         tracing::warn!("GitHub OAuth ditolak user: {err}");
-        let url = format!("{}/masuk?oauth=ditolak", state.config.app_base_url);
+        let target = target_from_error_state(&state.config.jwt_secret, q.state.as_deref());
+        let base = target_base_url(
+            &state.config.app_base_url,
+            &state.config.admin_base_url,
+            target,
+        );
+        let url = oauth_error_url(base, "ditolak");
         return Ok(Redirect::to(&url).into_response());
     }
     let code = q
@@ -318,7 +437,7 @@ pub async fn github_callback(
     let state_param = q
         .state
         .ok_or_else(|| AppError::BadRequest("state tidak ada".to_string()))?;
-    let redirect = verify_state(&state.config.jwt_secret, &state_param)?;
+    let verified = verify_state(&state.config.jwt_secret, &state_param)?;
     let cfg = &state.config.oauth.github;
     let (client_id, client_secret) = require_creds(cfg, "GitHub")?;
 
@@ -414,7 +533,166 @@ pub async fn github_callback(
         "github",
         &github_id.to_string(),
         &email,
-        &redirect,
+        verified.target,
+        &verified.redirect,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "rahasia-tes-yang-cukup-panjang-0123456789";
+
+    /// Tiru penandatanganan format LAMA (tanpa target) untuk uji kompatibilitas.
+    fn sign_old_format(secret: &str, redirect: &str) -> String {
+        let ts = Utc::now().timestamp();
+        let random: [u8; 16] = rand::thread_rng().gen();
+        let payload = format!("{ts}.{}.{redirect}", to_hex(&random));
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(payload.as_bytes());
+        format!("{payload}.{}", to_hex(&mac.finalize().into_bytes()))
+    }
+
+    /// Tiru penandatanganan format baru dengan timestamp eksplisit (uji expiry).
+    fn sign_with_ts(secret: &str, target: OAuthTarget, redirect: &str, ts: i64) -> String {
+        let random: [u8; 16] = rand::thread_rng().gen();
+        let payload = format!("{ts}.{}.{}.{redirect}", to_hex(&random), target.as_str());
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(payload.as_bytes());
+        format!("{payload}.{}", to_hex(&mac.finalize().into_bytes()))
+    }
+
+    #[test]
+    fn validate_target_default_dan_nilai_sah() {
+        assert_eq!(validate_target(None).unwrap(), OAuthTarget::Web);
+        assert_eq!(
+            validate_target(Some("web")).unwrap(),
+            OAuthTarget::Web
+        );
+        assert_eq!(
+            validate_target(Some("admin")).unwrap(),
+            OAuthTarget::Admin
+        );
+    }
+
+    #[test]
+    fn validate_target_menolak_yang_tidak_dikenal() {
+        for bad in ["evil", "", "ADMIN", "https://aisenpai-teal.vercel.app", "web/admin"] {
+            assert!(
+                validate_target(Some(bad)).is_err(),
+                "target {bad:?} seharusnya ditolak"
+            );
+        }
+    }
+
+    #[test]
+    fn state_format_baru_roundtrip_admin_dan_web() {
+        let s = sign_state(SECRET, OAuthTarget::Admin, "/auth/callback").unwrap();
+        assert_eq!(s.split('.').count(), 5);
+        let v = verify_state(SECRET, &s).unwrap();
+        assert_eq!(v.target, OAuthTarget::Admin);
+        assert_eq!(v.redirect, "/auth/callback");
+
+        let s = sign_state(SECRET, OAuthTarget::Web, "/chat").unwrap();
+        let v = verify_state(SECRET, &s).unwrap();
+        assert_eq!(v.target, OAuthTarget::Web);
+        assert_eq!(v.redirect, "/chat");
+    }
+
+    #[test]
+    fn state_target_yang_diubah_ditolak() {
+        let s = sign_state(SECRET, OAuthTarget::Admin, "/auth/callback").unwrap();
+        // Penyerang menukar ".admin." menjadi ".web." tanpa HMAC baru.
+        let tampered = s.replacen(".admin.", ".web.", 1);
+        assert_ne!(s, tampered);
+        assert!(verify_state(SECRET, &tampered).is_err());
+        // Menukar redirect pun ditolak.
+        let tampered = s.replace("/auth/callback", "/chat");
+        assert!(verify_state(SECRET, &tampered).is_err());
+    }
+
+    #[test]
+    fn state_format_lama_diterima_sebagai_web() {
+        let s = sign_old_format(SECRET, "/chat");
+        assert_eq!(s.split('.').count(), 4);
+        let v = verify_state(SECRET, &s).unwrap();
+        assert_eq!(v.target, OAuthTarget::Web);
+        assert_eq!(v.redirect, "/chat");
+    }
+
+    #[test]
+    fn state_format_lama_yang_diubah_ditolak() {
+        let s = sign_old_format(SECRET, "/chat");
+        let tampered = s.replace("/chat", "/auth/callback");
+        assert!(verify_state(SECRET, &tampered).is_err());
+        assert!(verify_state(SECRET, "bukan-state").is_err());
+        assert!(verify_state(SECRET, "").is_err());
+    }
+
+    #[test]
+    fn state_kedaluwarsa_ditolak() {
+        let old_ts = Utc::now().timestamp() - 11 * 60;
+        let s = sign_with_ts(SECRET, OAuthTarget::Admin, "/auth/callback", old_ts);
+        let err = verify_state(SECRET, &s).unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(ref m) if m.contains("kedaluwarsa")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn validate_redirect_tetap_menolak_url_eksternal() {
+        assert_eq!(validate_redirect(None).unwrap(), "/auth/callback");
+        assert_eq!(validate_redirect(Some("/chat")).unwrap(), "/chat");
+        for bad in [
+            "https://evil.example",
+            "http://app-premium.my.id/chat",
+            "//evil.example",
+            "chat",
+            "",
+        ] {
+            assert!(
+                validate_redirect(Some(bad)).is_err(),
+                "redirect {bad:?} seharusnya ditolak"
+            );
+        }
+    }
+
+    #[test]
+    fn target_base_url_memilih_origin_allowlist() {
+        let web = "https://app-premium.my.id";
+        let admin = "https://aisenpai-teal.vercel.app";
+        assert_eq!(target_base_url(web, admin, OAuthTarget::Web), web);
+        assert_eq!(target_base_url(web, admin, OAuthTarget::Admin), admin);
+    }
+
+    #[test]
+    fn oauth_success_url_token_di_fragment() {
+        let url = oauth_success_url(
+            "https://aisenpai-teal.vercel.app",
+            "/auth/callback",
+            "acc",
+            "ref",
+        );
+        assert_eq!(
+            url,
+            "https://aisenpai-teal.vercel.app/auth/callback#access_token=acc&refresh_token=ref"
+        );
+        // Tidak ada '?' sebelum '#': token tidak masuk query string.
+        assert!(!url.split('#').next().unwrap().contains('?'));
+    }
+
+    #[test]
+    fn oauth_error_url_ke_halaman_masuk_target() {
+        assert_eq!(
+            oauth_error_url("https://aisenpai-teal.vercel.app", "ditolak"),
+            "https://aisenpai-teal.vercel.app/masuk?oauth=ditolak"
+        );
+        assert_eq!(
+            oauth_error_url("https://app-premium.my.id", "akun_diblokir"),
+            "https://app-premium.my.id/masuk?oauth=akun_diblokir"
+        );
+    }
 }

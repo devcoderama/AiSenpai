@@ -115,6 +115,7 @@ SQL
 PORT=$API_PORT
 DATABASE_URL=postgres://aisenpai:$DBPASS@127.0.0.1:5432/aisenpai?sslmode=disable
 APP_BASE_URL=$APP_BASE_URL
+ADMIN_BASE_URL=https://aisenpai-teal.vercel.app
 API_BASE_URL=https://$DOMAIN_API
 MUSE2API_BASE_URL=https://muse2api.app-premium.my.id
 MUSE2API_KEY=
@@ -148,6 +149,12 @@ fi
 if ! grep -qs '^COOKIE_ENC_KEY=..' "$ENV_FILE"; then
   echo "COOKIE_ENC_KEY=$(openssl rand -base64 32)" >> "$ENV_FILE"
   say "COOKIE_ENC_KEY ditambahkan ke $ENV_FILE (Modul 10)."
+fi
+# OAuth target=admin (Opsi B): instalasi lama belum punya ADMIN_BASE_URL —
+# tambahkan sekali tanpa mengubah nilai lain.
+if ! grep -qs '^ADMIN_BASE_URL=' "$ENV_FILE"; then
+  echo "ADMIN_BASE_URL=https://aisenpai-teal.vercel.app" >> "$ENV_FILE"
+  say "ADMIN_BASE_URL ditambahkan ke $ENV_FILE (OAuth admin)."
 fi
 if ! grep -qs '^UPSTREAM_MODE=' "$ENV_FILE"; then
   echo "UPSTREAM_MODE=muse2api" >> "$ENV_FILE"

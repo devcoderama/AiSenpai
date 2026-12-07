@@ -42,10 +42,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // CORS untuk dua hosting web (keputusan Rams 8 Des 01:42 WIB):
-    // web client (chat.app-premium.my.id) + dashboard admin
-    // (admin.app-premium.my.id) — keduanya SvelteKit di Vercel
-    // (keputusan Rams 8 Des 04:12 WIB), keduanya manggil API ini
-    // dari browser. Dev lokal: Vite di 5173/5174.
+    // web client (app-premium.my.id) + dashboard admin
+    // (aisenpai-teal.vercel.app, URL bawaan Vercel — domain custom
+    // admin.app-premium.my.id dilepas 8 Des 06:34 WIB) — keduanya
+    // SvelteKit di Vercel (keputusan Rams 8 Des 04:12 WIB), keduanya
+    // manggil API ini dari browser. Dev lokal: Vite di 5173/5174.
     // Token dikirim lewat header Authorization, bukan cookie — jadi
     // tidak perlu allow_credentials.
     // Selain domain custom, semua origin *.vercel.app diizinkan:
@@ -64,7 +65,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     origin,
                     "https://app-premium.my.id"
                         | "https://chat.app-premium.my.id"
-                        | "https://admin.app-premium.my.id"
                         | "http://localhost:5173"
                         | "http://127.0.0.1:5173"
                         | "http://localhost:5174"
