@@ -331,11 +331,17 @@ di `schema.sql`, tidak ada di log.
     Port API dipilih otomatis saat install (cek bentrok dulu, kandidat
     3000–3100; port lama dipertahankan saat update; bisa dipaksa lewat
     env API_PORT).
+    **LIVE 8 Des ~04:00 WIB (Rams jalanin installer):** build release
+    2m02s (16 warning dead-code, bukan error), skema 15 tabel OK,
+    sertifikat Let's Encrypt terbit (kedaluwarsa 2027-03-07), port
+    3000 kosong & dipakai, `systemctl is-active aisenpai-api` =
+    active, `/healthz` OK. Diverifikasi dari luar VM:
+    `https://aisenpai2api.app-premium.my.id/healthz` 200
+    `{"status":"ok"}` + `/api/models` 200 muse-spark available.
     Yang masih harus Rams lakukan di VPS: isi kredensial di env
     (MUSE2API_KEY, OAuth, Tokopay, SMTP), restart service, promosi
-    admin pertama via psql, DNS A record. Web client + admin-web
-    deploy ke Netlify (netlify.toml siap; dua site, base dir web/
-    dan admin-web/).
+    admin pertama via psql. Web client + admin-web deploy ke Netlify
+    (netlify.toml siap; dua site, base dir web/ dan admin-web/).
 
 BACKEND SELESAI (Modul 1-8): healthz, models, auth email-OTP,
 chat + limit + upstream, API key + /v1/chat/completions, OAuth
