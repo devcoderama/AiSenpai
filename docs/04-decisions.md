@@ -96,5 +96,23 @@ Catat setiap keputusan di sini dengan tanggal, biar tidak diulang / tidak lupa.
 - Isi: model yang tersedia sekarang hanya `muse-spark`. Model lain
   status `coming_soon` dulu — jangan seed nama model palsu.
 
+## ADR-016 — Harga VIP, SMTP Gmail, domain, batas chat, migrasi tamu
+- Tanggal: 2026-12-08 00:34 WIB
+- Diputuskan oleh: Rams
+- Isi:
+  - Harga VIP Rp50.000 diskon 50% → bayar Rp25.000 / 30 hari
+    (`plans.price_idr=25000`, `original_price_idr=50000`,
+    `discount_percent=50`).
+  - OTP dikirim via SMTP Gmail (`smtp.gmail.com:587`, App Password
+    16 karakter, batas ~500 email/hari).
+  - Domain API Rust `aisenpai2api.app-premium.my.id`, web
+    `chat.app-premium.my.id`.
+  - Batas panjang chat: free max 4.000 karakter/pesan + max 50 pesan
+    per conversation; VIP/admin tanpa batas di sisi kita (hanya batas
+    upstream). Disimpan di `plans` (`max_message_chars`,
+    `max_messages_per_conversation`).
+  - History tamu BOLEH pindah ke akun login via
+    `POST /api/auth/migrate-guest` (cocokkan `guest_device_id`).
+
 ---
 <!-- Tambah ADR baru di bawah dengan nomor berurutan. Jangan hapus ADR lama — kalau keputusan berubah, tulis ADR baru yang membatalkan/mengganti ADR lama. -->

@@ -14,10 +14,15 @@ API dari [muse2api](https://github.com/devcoderama/muse2api)
 - **Model:** hanya `muse-spark` sekarang, model lain `coming_soon`.
 - **Role:** admin tanpa limit, VIP 500 jt token/minggu, free 50 jt
   token/minggu (estimasi — upstream `usage` selalu 0).
-- **Pembayaran:** Tokopay (https://docs.tokopay.id/). Harga VIP
-  final belum diputuskan.
-- **Login tanpa password:** Google, GitHub, email + OTP.
-- **Tamu:** max 5 chat per 30 menit (IP + device_id).
+- **Pembayaran:** Tokopay (https://docs.tokopay.id/). VIP Rp50.000
+  diskon 50% → Rp25.000 / 30 hari.
+- **Login tanpa password:** Google, GitHub, email + OTP (SMTP Gmail).
+- **Tamu:** max 5 chat per 30 menit (IP + device_id); history tamu
+  boleh pindah ke akun login.
+- **Domain:** API `aisenpai2api.app-premium.my.id`, web
+  `chat.app-premium.my.id`.
+- **Batas chat:** free 4.000 karakter/pesan + 50 pesan/conversation;
+  VIP tanpa batas di sisi kita.
 - **API key client:** `sk-aisenpai-...`, OpenAI-compatible
   (`/v1/chat/completions`) untuk agent lain seperti Hermes.
 

@@ -215,24 +215,34 @@ CREATE TABLE IF NOT EXISTS plans (
   slug               TEXT PRIMARY KEY,
   display_name       TEXT NOT NULL,
   weekly_token_limit BIGINT, -- NULL = unlimited
-  price_idr          BIGINT NOT NULL DEFAULT 0,
+  price_idr          BIGINT NOT NULL DEFAULT 0, -- harga bayar (setelah diskon)
+  original_price_idr BIGINT NOT NULL DEFAULT 0, -- harga coret sebelum diskon
+  discount_percent   INT NOT NULL DEFAULT 0, -- 0-100
   duration_days      INT NOT NULL DEFAULT 30,
+  -- Batas panjang chat (data, bukan hardcode). NULL = tanpa batas.
+  max_message_chars  INT, -- karakter maks per pesan user
+  max_messages_per_conversation INT, -- pesan maks per conversation
   is_active          BOOLEAN NOT NULL DEFAULT TRUE,
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT plans_price_nonneg CHECK (price_idr >= 0),
-  CONSTRAINT plans_limit_nonneg CHECK (weekly_token_limit IS NULL OR weekly_token_limit > 0)
+  CONSTRAINT plans_original_price_nonneg CHECK (original_price_idr >= 0),
+  CONSTRAINT plans_discount_range CHECK (discount_percent >= 0 AND discount_percent <= 100),
+  CONSTRAINT plans_limit_nonneg CHECK (weekly_token_limit IS NULL OR weekly_token_limit > 0),
+  CONSTRAINT plans_message_chars_nonneg CHECK (max_message_chars IS NULL OR max_message_chars > 0),
+  CONSTRAINT plans_messages_per_conv_nonneg CHECK (max_messages_per_conversation IS NULL OR max_messages_per_conversation > 0)
 );
 DROP TRIGGER IF EXISTS trg_plans_updated_at ON plans;
 CREATE TRIGGER trg_plans_updated_at
   BEFORE UPDATE ON plans FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- HARGA DI BAWAH INI PLACEHOLDER — Rams yang tentukan harga VIP final.
--- Jangan deploy pembayaran sebelum harga ini diganti + dites end-to-end.
-INSERT INTO plans (slug, display_name, weekly_token_limit, price_idr, duration_days)
+-- HARGA VIP (diputuskan Rams 8 Des 00:34 WIB): Rp50.000 diskon 50% -> bayar Rp25.000 / 30 hari.
+-- Free: 4.000 karakter per pesan, max 50 pesan per conversation (angka "normal").
+-- VIP: tanpa batas panjang chat di sisi kita (NULL) — batasnya hanya dari upstream muse2api.
+INSERT INTO plans (slug, display_name, weekly_token_limit, price_idr, original_price_idr, discount_percent, duration_days, max_message_chars, max_messages_per_conversation)
 VALUES
-  ('free', 'Free', 50000000, 0, 30),
-  ('vip',  'VIP',  500000000, 0, 30)
+  ('free', 'Free', 50000000, 0, 0, 0, 30, 4000, 50),
+  ('vip',  'VIP',  500000000, 25000, 50000, 50, 30, NULL, NULL)
 ON CONFLICT (slug) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
@@ -444,6 +454,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_actor
 --   * Tidak ada kolom IP mentah. Hanya hash SHA-256.
 --   * Tidak ada kolom API key mentah. Hanya hash + prefix.
 --   * Tidak ada kolom kode OTP mentah. Hanya hash.
---   * Harga VIP di plans.price_idr masih 0 (placeholder) — ganti sebelum
---     pembayaran diaktifkan, dan tulis harganya di docs/01-requirements.md.
+--   * Harga VIP: Rp50.000 diskon 50% -> Rp25.000 / 30 hari
+--     (diputuskan Rams 8 Des 00:34 WIB). Tetap tes end-to-end dengan
+--     nominal kecil sebelum pembayaran diaktifkan.
 -- ============================================================================

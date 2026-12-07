@@ -42,6 +42,16 @@ Backend ditulis **Rust** (Rams mau belajar Rust).
 - Kuota dicek SEBELUM upstream dipanggil; penambahan kuota terjadi
   dalam transaksi yang sama dengan penyimpanan jawaban.
 
+### Batas panjang chat (diputuskan Rams 8 Des 00:34 WIB — "yang normal aja")
+
+- **Free:** max **4.000 karakter per pesan**, max **50 pesan per
+  conversation**. Angka normal untuk chat app.
+- **VIP:** **tanpa batas panjang chat di sisi kita** (NULL di `plans`)
+  — batasnya hanya dari backend muse2api / upstream, kalau ada.
+- **Admin:** sama seperti VIP (tanpa batas di sisi kita).
+- Batas ini disimpan di `plans` (`max_message_chars`,
+  `max_messages_per_conversation`), bukan hardcode.
+
 ## 5. Pembayaran (Tokopay)
 
 - Gateway: Tokopay. Signature MD5 `md5(merchant_id:secret:ref_id)`.
@@ -50,8 +60,9 @@ Backend ditulis **Rust** (Rams mau belajar Rust).
 - Alur: buat order dari backend (harga diambil dari tabel `plans`,
   bukan dari client) → webhook terverifikasi + cek-ulang status ke
   Tokopay → baru aktifkan VIP (subscription 30 hari).
-- **TODO (Rams): harga VIP final.** Di `plans` harga masih 0
-  (placeholder) — jangan aktifkan pembayaran sebelum harga diganti.
+- **Harga VIP (diputuskan Rams 8 Des 00:34 WIB): Rp50.000 diskon 50%
+  → bayar Rp25.000 / 30 hari.** Di `plans`: `price_idr=25000`,
+  `original_price_idr=50000`, `discount_percent=50`.
 
 ## 6. Login (tanpa password)
 
@@ -59,6 +70,10 @@ Backend ditulis **Rust** (Rams mau belajar Rust).
 - **GitHub OAuth** — login GitHub.
 - **Email + OTP** — kode 6 digit ke email, 10 menit, max 5 percobaan,
   tanpa password. Tidak ada kolom password di database.
+- **Provider kirim OTP: SMTP Gmail** (diputuskan Rams 8 Des 00:34 WIB)
+  — `smtp.gmail.com:587`, pakai **App Password Gmail 16 karakter**
+  (bukan password biasa, Gmail wajib 2FA + App Password).
+  Batas Gmail: ~500 email/hari untuk akun biasa — cukup untuk awal.
 - Satu email = satu user, walau login lewat provider berbeda
   (identities terhubung ke `users` yang sama).
 - Sesi: access JWT 15 menit + refresh token 30 hari (hash saja di DB).
@@ -68,8 +83,11 @@ Backend ditulis **Rust** (Rams mau belajar Rust).
 - Max **5 chat per 30 menit**, dibatasi per **(IP + device_id)**.
 - IP mentah tidak disimpan — hanya SHA-256 hash-nya.
 - History tamu hanya bisa dibuka dari device yang sama.
-- **TODO (Rams):** apakah history tamu boleh dipindah ke akun saat
-  akhirnya login? (belum diputuskan)
+- **History tamu BOLEH pindah ke akun login** (diputuskan Rams 8 Des
+  00:34 WIB) — setelah login, client memanggil
+  `POST /api/auth/migrate-guest` dengan `X-Device-Id` yang sama;
+  backend memindahkan conversation tamu (`guest_device_id` cocok)
+  ke `user_id` itu. Lihat `03-api-contract.md` §1.
 
 ## 8. Akses client
 
@@ -113,10 +131,16 @@ Backend ditulis **Rust** (Rams mau belajar Rust).
 - Backend Rust butuh server always-on (VPS, systemd) — bukan Netlify
   Function (limit 60 detik, tanpa DB/state). Web tetap di Netlify.
 
-## 13. Pertanyaan yang masih terbuka untuk Rams
+## 13. Domain (diputuskan Rams 8 Des 00:34 WIB)
 
-1. Harga VIP final berapa? (dan durasi — tetap 30 hari?)
-2. Provider kirim email OTP pakai apa? (SMTP siapa?)
-3. Domain API Rust + domain web mau apa? (mis. `api.aisenpai.web.id`?)
-4. Batas panjang pesan / jumlah messages per chat — ada angka yang lu mau?
-5. History tamu boleh dipindah ke akun login atau tidak?
+- **API Rust:** `https://aisenpai2api.app-premium.my.id`
+- **Web:** `https://chat.app-premium.my.id`
+- Backend Rust + web dipisah domain (API di subdomain sendiri,
+  web di Netlify dengan custom domain di atas).
+
+## 14. Pertanyaan yang masih terbuka untuk Rams
+
+Tidak ada lagi yang menghalangi implementasi modul 1 (healthz +
+models + auth OTP). Yang masih bisa berubah nanti: durasi VIP
+(saat ini 30 hari), channel Tokopay yang aktif, dan apakah Room
+offline dipakai di Android.

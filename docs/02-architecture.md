@@ -18,26 +18,30 @@ melihat URL/key upstream, key Tokopay, atau JWT secret.
 
 ## Komponen
 
-### 1. Backend Rust — `backend/` (inti proyek)
+### 1. Backend Rust — `backend/` (inti proyek) — domain `https://aisenpai2api.app-premium.my.id`
 - **Axum** (Tokio) + **SQLx** (PostgreSQL 16) + **serde**.
 - Satu binary `aisenpai-server`, jalan sebagai systemd service di VPS
   (pola sama seperti backend Go SubSenpai: PostgreSQL localhost,
   reverse proxy Caddy/Nginx, env di file server saja).
+- **Email OTP via SMTP Gmail** — `smtp.gmail.com:587`, App Password
+  Gmail 16 karakter (bukan password biasa). Batas ~500 email/hari.
 - Modul: lihat `05-code-structure.md` §1 (routes/auth/chat/openai/
   keys/payments/admin + services/limits/upstream/guest/tokopay/
   billing/mail).
 - Schema: `backend/schema.sql` = `backend/migrations/0001_init.sql`
   (15 tabel, sudah dites di Postgres 16).
 
-### 2. Web — `web/`
+### 2. Web — `web/` — domain `https://chat.app-premium.my.id`
 - SvelteKit, adapter Netlify, hosting Netlify (preferensi Rams).
 - Halaman: login (Google/GitHub/email-OTP), daftar chat, ruang chat,
   pengaturan (system prompt, model, API key, pemakaian mingguan,
   upgrade VIP + bayar Tokopay).
 - History dari server (bukan localStorage saja) — supaya sama di
-  web + Android.
+  web + Android. History tamu bisa dipindah ke akun setelah login
+  (`POST /api/auth/migrate-guest`).
 - Panggil backend: `POST /api/chat` + `/v1/chat/completions`
-  (keduanya ke domain API Rust, bukan ke muse2api).
+  (keduanya ke `https://aisenpai2api.app-premium.my.id`, bukan
+  ke muse2api).
 
 ### 3. Android — `android/`
 - Kotlin native, Jetpack Compose, Material 3.
@@ -74,7 +78,11 @@ melihat URL/key upstream, key Tokopay, atau JWT secret.
 - API key client hanya tampil sekali saat dibuat; revoke =
   `is_active=false`.
 
-## Yang belum diputuskan
+## Yang sudah diputuskan 8 Des 00:34 WIB
 
-- Harga VIP final, provider email OTP, domain API + web, batas
-  panjang pesan, migrasi history tamu — lihat `01-requirements.md` §13.
+- Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.
+- OTP via SMTP Gmail (App Password).
+- Domain API `aisenpai2api.app-premium.my.id`, web `chat.app-premium.my.id`.
+- Batas panjang chat: free 4.000 karakter/pesan + 50 pesan/conversation,
+  VIP tanpa batas di sisi kita.
+- History tamu boleh pindah ke akun login.

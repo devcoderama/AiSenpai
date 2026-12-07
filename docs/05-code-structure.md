@@ -187,7 +187,13 @@ GOOGLE_CLIENT_ID= / GOOGLE_CLIENT_SECRET=
 GITHUB_CLIENT_ID= / GITHUB_CLIENT_SECRET=
 TOKOPAY_MERCHANT_ID= / TOKOPAY_SECRET_KEY=
 TOKOPAY_API_URL=https://api.tokopay.id
-APP_BASE_URL=https://aisenpai.web.id
+APP_BASE_URL=https://chat.app-premium.my.id
+API_BASE_URL=https://aisenpai2api.app-premium.my.id
+# SMTP Gmail untuk OTP (App Password 16 karakter, bukan password biasa)
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=<alamat gmail pengirim>
+SMTP_PASS=<App Password Gmail>
 ```
 
 Semua secret hanya di env server / VPS — tidak ada di repo, tidak ada
@@ -206,10 +212,16 @@ di `schema.sql`, tidak ada di log.
    dites end-to-end dengan nominal kecil.
 8. Admin endpoints + audit log.
 
-## 6. Yang belum diputuskan (TODO Rams)
+## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
-- Harga VIP final (di `plans` masih 0 = placeholder).
-- Provider kirim email OTP (SMTP siapa?).
-- Domain API Rust (mis. `api.aisenpai.web.id`?) + domain web.
-- Batas panjang pesan / jumlah messages per chat (angka pastinya).
-- Apakah history tamu boleh dipindah ke akun login (migrasi tamu)?
+- Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.
+- OTP via SMTP Gmail (App Password, `smtp.gmail.com:587`).
+- Domain API `aisenpai2api.app-premium.my.id`, web `chat.app-premium.my.id`.
+- Batas panjang chat: free 4.000 karakter/pesan + 50 pesan/conversation,
+  VIP tanpa batas di sisi kita (hanya batas upstream).
+- History tamu BOLEH pindah ke akun login (`POST /api/auth/migrate-guest`).
+
+## 7. Yang masih bisa berubah nanti
+
+- Durasi VIP (saat ini 30 hari), channel Tokopay yang aktif, dan
+  apakah Room offline dipakai di Android.

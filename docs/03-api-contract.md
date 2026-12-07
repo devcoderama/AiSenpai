@@ -40,6 +40,15 @@ Request: `{"refresh_token":"..."}` — Response: access token baru.
 ### `POST /api/auth/logout`
 Revoke refresh token saat ini (`sessions.revoked_at`).
 
+### `POST /api/auth/migrate-guest`
+Pindahkan history tamu ke akun yang login. Header:
+`Authorization: Bearer <jwt>` + `X-Device-Id: <device_id yang sama
+dengan saat jadi tamu>`. Backend memindahkan conversation yang
+`guest_device_id` cocok (dan `user_id IS NULL`) ke `user_id` itu:
+`UPDATE conversations SET user_id=?, guest_device_id=NULL,
+guest_ip_hash=NULL WHERE guest_device_id=? AND user_id IS NULL`.
+Response: `{"migrated_conversations": 3}`.
+
 ## 2. Chat (login / tamu) — `/api/chat`
 
 ### `POST /api/chat`
@@ -54,12 +63,17 @@ Request:
 ```
 - `messages` di sini hanya pesan BARU (bukan seluruh riwayat) —
   riwayat diambil server dari `messages` berdasarkan `conversation_id`.
+- Batas panjang (dari tabel `plans`): free max 4.000 karakter per
+  pesan + max 50 pesan per conversation (lebih dari itu → `400`
+  dengan pesan jelas). VIP/admin tanpa batas di sisi kita — batasnya
+  hanya dari upstream.
 - Response streaming: `Content-Type: text/event-stream`, SSE
   OpenAI-compatible (`data: {...}` per chunk, `data: [DONE]`).
 - Response non-streaming: objek `chat.completion` seperti §5.
-- Error: `400` input tidak valid / model `coming_soon`,
-  `401` belum login dan bukan tamu, `429` kuota mingguan habis
-  (login) atau jatah tamu habis (5/30 mnt), `502` upstream gagal.
+- Error: `400` input tidak valid / model `coming_soon` / pesan
+  terlalu panjang (free), `401` belum login dan bukan tamu,
+  `429` kuota mingguan habis (login) atau jatah tamu habis (5/30 mnt),
+  `502` upstream gagal.
 
 ### `GET /api/conversations` — daftar chat user/tamu (paginasi)
 ### `GET /api/conversations/:id` — satu chat + pesannya
