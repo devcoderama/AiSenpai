@@ -30,6 +30,21 @@
 > pesan 5000 karakter 400, kuota habis 429, DELETE /api/keys/:id
 > mencabut (is_active=false) dan key yang dicabut ditolak 401.
 > /v1/* stateless (tanpa conversation), limit mengikuti role pemilik.
+> Modul 6 (OAuth Google + GitHub) SELESAI 8 Des 01:30 WIB, dites
+> live end-to-end lawan provider OAuth DUMMY: GET /api/auth/google
+> dan /github -> 302 ke provider dengan state HMAC-SHA256 (10
+> menit, verifikasi constant-time) + redirect internal; callback
+> tukar code -> profil -> user dibuat + JWT/refresh diterbitkan ->
+> 302 ke web dengan token di FRAGMENT (#). GitHub dengan email
+> sama menempel ke user yang sama (identity ke-2; email diambil
+> dari /user/emails karena /user mengembalikan null). Tanpa
+> kredensial di env -> 500 "belum dikonfigurasi" (server tetap
+> jalan). State palsu 400, redirect eksternal 400, redirect=/chat
+> dihormati. Bug ketemu: kolom identities.provider enum
+> auth_provider menolak parameter text — diperbaiki dengan cast
+> ::auth_provider; jalur email-OTP dites ulang sesudah perbaikan
+> (identity email tetap terbentuk). OAuth ASLI (Google/GitHub
+> beneran) belum dites — butuh client ID/secret Rams di env VPS.
 > Disetujui Rams 8 Des 00:21 WIB (Rust, role + limit, Tokopay, auth
 > Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key OpenAI-compatible).
 > Modul 1 (`/healthz` + `GET /v1/models` + `GET /api/models`) SUDAH
@@ -245,10 +260,10 @@ di `schema.sql`, tidak ada di log.
 5. ✅ Tamu + API key (`/v1/chat/completions`) (Modul 5, selesai 01:23).
    Chat tamu sudah jalan di Modul 3; Modul 5 menambah API key +
    `/v1/chat/completions`.
-6. Google/GitHub OAuth — BERIKUTNYA.
-7. Tokopay (create + webhook + cek) — PALING AKHIR, setelah harga
-   VIP final diputuskan Rams. Jangan aktifkan pembayaran sebelum
-   dites end-to-end dengan nominal kecil.
+6. ✅ Google/GitHub OAuth (Modul 6, selesai 01:30).
+7. Tokopay (create + webhook + cek) — BERIKUTNYA.
+   PALING AKHIR, setelah harga VIP final diputuskan Rams. Jangan
+   aktifkan pembayaran sebelum dites end-to-end dengan nominal kecil.
 8. Admin endpoints + audit log.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB

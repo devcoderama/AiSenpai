@@ -19,6 +19,7 @@ pub mod admin;
 pub mod auth;
 pub mod chat;
 pub mod keys;
+pub mod oauth;
 pub mod openai;
 pub mod payments;
 
@@ -40,6 +41,10 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/models", get(openai::list_models))
         .route("/v1/models", get(openai::list_models))
+        .route("/api/auth/google", get(oauth::google_start))
+        .route("/api/auth/google/callback", get(oauth::google_callback))
+        .route("/api/auth/github", get(oauth::github_start))
+        .route("/api/auth/github/callback", get(oauth::github_callback))
         .route("/api/auth/email/start", post(auth::email_start))
         .route("/api/auth/email/finish", post(auth::email_finish))
         .route("/api/auth/refresh", post(auth::refresh))

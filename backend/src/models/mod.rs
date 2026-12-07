@@ -94,12 +94,28 @@ pub async fn ensure_email_identity(
     user_id: Uuid,
     email: &str,
 ) -> Result<(), sqlx::Error> {
+    ensure_identity(pool, user_id, "email", &email.to_lowercase(), email).await
+}
+
+/// Pastikan ada baris identities untuk provider ini.
+/// Idempotent — dipanggil setiap login sukses. Satu email = satu user
+/// lintas provider: Google + GitHub + email-OTP dengan email yang sama
+/// menempel ke user yang sama.
+pub async fn ensure_identity(
+    pool: &PgPool,
+    user_id: Uuid,
+    provider: &str,
+    provider_sub: &str,
+    email: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO identities (user_id, provider, provider_sub, email) \
-         VALUES ($1, 'email', lower($2), lower($2)) \
+         VALUES ($1, $2::auth_provider, $3, lower($4)) \
          ON CONFLICT (provider, provider_sub) DO NOTHING",
     )
     .bind(user_id)
+    .bind(provider)
+    .bind(provider_sub)
     .bind(email)
     .execute(pool)
     .await?;

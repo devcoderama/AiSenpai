@@ -76,7 +76,9 @@ fn user_response(user: &models::User) -> UserResponse {
 
 /// Buat JWT + refresh token baru untuk user, simpan session-nya.
 /// Dipakai finish (login baru) dan refresh (access baru).
-async fn issue_tokens(
+/// `pub(crate)` supaya modul OAuth (routes/oauth.rs) bisa memakai
+/// fungsi yang sama — satu tempat yang menerbitkan token.
+pub(crate) async fn issue_tokens(
     state: &AppState,
     user: &models::User,
     device_id: Option<&str>,

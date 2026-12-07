@@ -1,6 +1,29 @@
 // Config — semua nilai dari environment (.env di dev, env server di VPS).
 // Secret (MUSE2API_KEY, JWT_SECRET, ...) TIDAK PERNAH hardcode di sini.
 
+/// Konfigurasi satu provider OAuth (Google / GitHub).
+/// `client_id`/`client_secret` OPSIONAL: bila kosong, endpoint OAuth
+/// provider itu menjawab "belum dikonfigurasi" — server tetap jalan
+/// (login email-OTP + API key tidak butuh OAuth).
+/// URL endpoint bisa ditimpa lewat env (dipakai tes dengan provider
+/// dummy lokal); default-nya URL resmi Google/GitHub.
+#[derive(Debug, Clone)]
+pub struct OAuthProviderConfig {
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub auth_url: String,
+    pub token_url: String,
+    pub userinfo_url: String,
+    /// GitHub saja: /user/emails (email bisa null di /user).
+    pub emails_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthConfig {
+    pub google: OAuthProviderConfig,
+    pub github: OAuthProviderConfig,
+}
+
 /// Konfigurasi SMTP untuk kirim OTP.
 /// Gmail: host smtp.gmail.com, port 587, STARTTLS, user + App Password.
 /// Dummy lokal (tes): host 127.0.0.1, port 1025, use_tls=false, tanpa user/pass.
@@ -30,6 +53,8 @@ pub struct Config {
     /// Key admin upstream — JANGAN pernah ke client / log.
     /// Wajib diisi sebelum chat dipakai (modul 3).
     pub muse2api_key: String,
+    /// Kredensial OAuth Google/GitHub (opsional — lihat OAuthConfig).
+    pub oauth: OAuthConfig,
 }
 
 impl Config {
@@ -60,6 +85,34 @@ impl Config {
         let muse2api_key = std::env::var("MUSE2API_KEY").map_err(|_| {
             "MUSE2API_KEY belum diisi — chat tidak bisa jalan tanpa key upstream".to_string()
         })?;
+        let oauth = OAuthConfig {
+            google: OAuthProviderConfig {
+                client_id: std::env::var("GOOGLE_CLIENT_ID").ok(),
+                client_secret: std::env::var("GOOGLE_CLIENT_SECRET").ok(),
+                auth_url: std::env::var("GOOGLE_AUTH_URL")
+                    .unwrap_or_else(|_| "https://accounts.google.com/o/oauth2/v2/auth".to_string()),
+                token_url: std::env::var("GOOGLE_TOKEN_URL")
+                    .unwrap_or_else(|_| "https://oauth2.googleapis.com/token".to_string()),
+                userinfo_url: std::env::var("GOOGLE_USERINFO_URL").unwrap_or_else(|_| {
+                    "https://openidconnect.googleapis.com/v1/userinfo".to_string()
+                }),
+                emails_url: None,
+            },
+            github: OAuthProviderConfig {
+                client_id: std::env::var("GITHUB_CLIENT_ID").ok(),
+                client_secret: std::env::var("GITHUB_CLIENT_SECRET").ok(),
+                auth_url: std::env::var("GITHUB_AUTH_URL")
+                    .unwrap_or_else(|_| "https://github.com/login/oauth/authorize".to_string()),
+                token_url: std::env::var("GITHUB_TOKEN_URL")
+                    .unwrap_or_else(|_| "https://github.com/login/oauth/access_token".to_string()),
+                userinfo_url: std::env::var("GITHUB_USER_URL")
+                    .unwrap_or_else(|_| "https://api.github.com/user".to_string()),
+                emails_url: Some(
+                    std::env::var("GITHUB_EMAILS_URL")
+                        .unwrap_or_else(|_| "https://api.github.com/user/emails".to_string()),
+                ),
+            },
+        };
         let smtp = SmtpConfig {
             host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "smtp.gmail.com".to_string()),
             port: std::env::var("SMTP_PORT")
@@ -83,6 +136,7 @@ impl Config {
             smtp,
             muse2api_base_url,
             muse2api_key,
+            oauth,
         })
     }
 }

@@ -19,7 +19,8 @@ token 30 hari, hash saja di DB).
 ## 1. Auth — `/api/auth/*`
 
 > ✅ TERIMPLEMENTASI (Modul 2, 8 Des 00:53 WIB, dites live end-to-end
-> dengan SMTP dummy). Google/GitHub OAuth belum — menyusul Modul 6.
+> dengan SMTP dummy). Google/GitHub OAuth sudah — Modul 6, 01:30 WIB,
+> dites live lawan provider OAuth dummy.
 
 ### `POST /api/auth/email/start`
 Request: `{"email":"..."}`
