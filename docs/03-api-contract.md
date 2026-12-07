@@ -1,60 +1,123 @@
-# 03 — Kontrak API (web & Android pakai yang sama)
+# 03 — Kontrak API (v2 — Rust backend)
 
-> Kontrak antara client (web/Android) dan proxy kita sendiri.
-> Proxy lalu meneruskan ke upstream muse2api. Client tidak kenal upstream.
+> Kontrak antara client (web / Android / agent lain) dan backend Rust.
+> Backend lalu meneruskan chat ke upstream muse2api. Client tidak
+> kenal upstream. Semua response error berbentuk
+> `{"error":{"code":"...","message":"..."}}`.
 
-## Endpoint proxy (milik kita)
+## 0. Auth di setiap request
+
+| Cara | Header | Dipakai untuk |
+|------|--------|---------------|
+| JWT user | `Authorization: Bearer <access_jwt>` | Web + Android (login) |
+| API key client | `Authorization: Bearer sk-aisenpai-...` | Agent lain (Hermes, dll) — hanya `/v1/*` |
+| Tamu | tanpa header + `X-Device-Id: <device_id>` | Chat tamu, 5 chat / 30 menit |
+
+Access JWT: 15 menit. Refresh: `POST /api/auth/refresh` (refresh
+token 30 hari, hash saja di DB).
+
+## 1. Auth — `/api/auth/*`
+
+### `POST /api/auth/email/start`
+Request: `{"email":"..."}`
+Response: `{"message":"Kode OTP dikirim (bila email terdaftar)."}` —
+selalu balas yang sama walau email belum terdaftar (jangan bocorkan
+apakah email ada). Kode 6 digit, 10 menit, max 5 percobaan.
+
+### `POST /api/auth/email/finish`
+Request: `{"email":"...","code":"123456"}`
+Response: `{"access_token":"...","refresh_token":"...","user":{"id":"...","email":"...","role":"free"}}`
+
+### `GET /api/auth/google` dan `GET /api/auth/github`
+Mulai OAuth (redirect ke provider). Callback:
+`GET /api/auth/google/callback?code=...` (sama untuk GitHub) —
+tukar code -> userinfo -> cari/buat user + identity -> balas
+access + refresh token (atau redirect ke web dengan token).
+
+### `POST /api/auth/refresh`
+Request: `{"refresh_token":"..."}` — Response: access token baru.
+
+### `POST /api/auth/logout`
+Revoke refresh token saat ini (`sessions.revoked_at`).
+
+## 2. Chat (login / tamu) — `/api/chat`
 
 ### `POST /api/chat`
-
-**Request (dari client):**
+Request:
 ```json
 {
-  "messages": [
-    {"role": "system", "content": "Kamu asisten yang ramah, jawab singkat."},
-    {"role": "user", "content": "halo, balas singkat"}
-  ],
+  "conversation_id": "uuid-atau-null-untuk-chat-baru",
+  "model": "muse-spark",
+  "messages": [{"role": "user", "content": "halo"}],
   "stream": true
 }
 ```
+- `messages` di sini hanya pesan BARU (bukan seluruh riwayat) —
+  riwayat diambil server dari `messages` berdasarkan `conversation_id`.
+- Response streaming: `Content-Type: text/event-stream`, SSE
+  OpenAI-compatible (`data: {...}` per chunk, `data: [DONE]`).
+- Response non-streaming: objek `chat.completion` seperti §5.
+- Error: `400` input tidak valid / model `coming_soon`,
+  `401` belum login dan bukan tamu, `429` kuota mingguan habis
+  (login) atau jatah tamu habis (5/30 mnt), `502` upstream gagal.
 
-- `messages`: array, `role` = `system` | `user` | `assistant`, `content` = string.
-- `stream`: boolean, default `true` (disarankan — jawaban muncul sambil jalan).
+### `GET /api/conversations` — daftar chat user/tamu (paginasi)
+### `GET /api/conversations/:id` — satu chat + pesannya
+### `DELETE /api/conversations/:id` — soft delete (`deleted_at`)
+### `GET /api/usage` — pemakaian minggu ini:
+`{"week_start":"2026-12-07","total_tokens_estimated":12345,"limit":50000000,"role":"free","note":"Token adalah estimasi, bukan hitungan resmi upstream."}`.
+Admin: `"limit":null`.
 
-**Response — mode streaming (`stream: true`):**
-- `Content-Type: text/event-stream`, body SSE OpenAI-compatible (`data: {...}` per chunk, diakhiri `data: [DONE]`).
-- Client merangkai `choices[0].delta.content` jadi satu jawaban.
+## 3. Models — `GET /api/models` dan `GET /v1/models`
+Response: `{"data":[{"id":"muse-spark","object":"model","status":"available"}]}`.
+Hanya yang `available` yang bisa dipilih. Yang `coming_soon`
+ditampilkan dengan status itu (client tidak boleh mengirimnya).
 
-**Response — mode non-streaming (`stream: false`):**
+## 4. API key client — `/api/keys` (login)
+
+- `POST /api/keys` `{"name":"Hermes"}` — Response SEKALI menampilkan
+  key lengkap: `{"id":"...","name":"Hermes","key":"sk-aisenpai-...","prefix":"..."}`.
+  Simpan key-nya saat itu juga — tidak bisa dilihat lagi.
+- `GET /api/keys` — daftar key (prefix + `last_used_at`, tanpa hash).
+- `DELETE /api/keys/:id` — revoke (`is_active=false`).
+
+## 5. OpenAI-compatible (API key) — `/v1/*`
+
+### `POST /v1/chat/completions`
+Request persis OpenAI:
 ```json
-{
-  "id": "chatcmpl-...",
-  "object": "chat.completion",
-  "created": 1796662154,
-  "model": "muse-spark",
-  "choices": [
-    {"index": 0, "finish_reason": "stop",
-     "message": {"role": "assistant", "content": "Halo! Ada yang bisa kubantu?"}}
-  ],
-  "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-}
+{"model":"muse-spark","messages":[{"role":"user","content":"halo"}],"stream":false}
 ```
+Response persis OpenAI (`chat.completion`, `model:"muse-spark"`,
+`choices[0].message.content`, `usage` berisi **estimasi** kami —
+tulis di docs bahwa ini estimasi). Streaming: SSE seperti OpenAI.
 
-**Error (dari proxy):**
-- `400` — input tidak valid (messages kosong, teks terlalu panjang).
-- `429` — rate-limit (terlalu banyak request dari IP yang sama).
-- `502` — upstream gagal / timeout (proxy memberi pesan, tanpa membocorkan URL upstream).
-- `504` — upstream terlalu lama (> 55 detik, di bawah limit Netlify 60 detik).
+### `GET /v1/models`
+Sama seperti §3 (format OpenAI: `{"object":"list","data":[...]}`).
 
-## Endpoint upstream (HANYA dipanggil proxy, bukan client)
+## 6. Pembayaran (Tokopay) — `/api/payments/*` (login)
 
-### `POST {MUSE2API_BASE_URL}/v1/chat/completions`
-- Header: `Authorization: Bearer {MUSE2API_KEY}`, `Content-Type: application/json`.
-- Body: `{"model": "muse-chat", "messages": [...], "stream": true|false}`.
-- Catatan: `model` request `muse-chat` dibalas upstream sebagai `muse-spark`. `usage` selalu 0.
+### `POST /api/payments/create`
+Request: `{"plan":"vip","channel":"QRIS"}` — harga diambil server
+dari tabel `plans`. Response:
+`{"payment_id":"...","reference":"AIS-20261208-XXXX","amount_idr":25000,"channel":"QRIS","checkout_url":"...","qr_url":"...","va_number":null,"expires_at":"..."}`.
+(Harga 25000 di atas contoh saja — harga final belum diputuskan.)
 
-## Yang belum masuk kontrak (fase 2)
+### `GET /api/payments/:id` — status pembayaran user itu.
+### `POST /api/payments/:id/check` — "Cek Pembayaran": cek-ulang
+status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
+### `POST /api/payments/webhook/tokopay` — webhook Tokopay
+(verifikasi signature + idempotensi + cek-ulang status; lihat
+`05-code-structure.md` §3.5). Bukan untuk dipanggil client.
 
-- `POST /api/image` → upstream `/v1/images/generations` (`muse-image`).
-- `POST /api/video` → upstream `/v1/videos` (async, client polling `GET /api/video/{id}`).
-- Keduanya BELUM disepakati — tunggu `01-requirements.md`.
+## 7. Admin — `/api/admin/*` (role admin saja)
+
+- `GET /api/admin/users` — daftar user + role + pemakaian.
+- `POST /api/admin/users/:id/role` — ubah role (`admin`/`vip`/`free`).
+- `GET /api/admin/payments` — daftar pembayaran.
+- `GET /api/admin/usage` — agregat pemakaian mingguan.
+
+## 8. Yang belum masuk kontrak (fase 2)
+
+- `POST /api/image` → upstream `/v1/images/generations`.
+- `POST /api/video` → upstream `/v1/videos` (async + polling).

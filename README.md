@@ -1,24 +1,45 @@
 # AiSenpai
 
-Chat AI untuk web dan aplikasi Android, memakai API dari [muse2api](https://github.com/devcoderama/muse2api) (OpenAI-compatible, model `muse-chat` / `muse-spark`).
+Chat AI untuk web, aplikasi Android, dan API key client — memakai
+API dari [muse2api](https://github.com/devcoderama/muse2api)
+(OpenAI-compatible, model `muse-chat` / `muse-spark`).
 
-> **Status: FASE DESAIN — belum ada kode aplikasi.**
-> Repo GitHub **Private** (hanya Rams + yang diundang) — sesuai permintaan Rams 8 Des 00:04 WIB.
-> Repo ini dibuat dulu untuk merancang proyek sebelum nulis kode.
-> Semua keputusan desain dicatat di `docs/`, kode baru ditulis setelah kebutuhan di `docs/01-requirements.md` disepakati.
+> **Status: FASE DESAIN + KERANGKA BACKEND — belum ada fitur jalan.**
+> Repo GitHub **Private** (hanya Rams + yang diundang).
+> Backend **Rust** (Axum + SQLx + PostgreSQL). Schema sudah dites
+> di Postgres 16. Kode di `backend/src/` baru kerangka (TODO).
 
-## Struktur (rencana)
+## Yang sudah diputuskan Rams (8 Des 00:21 WIB)
+
+- **Model:** hanya `muse-spark` sekarang, model lain `coming_soon`.
+- **Role:** admin tanpa limit, VIP 500 jt token/minggu, free 50 jt
+  token/minggu (estimasi — upstream `usage` selalu 0).
+- **Pembayaran:** Tokopay (https://docs.tokopay.id/). Harga VIP
+  final belum diputuskan.
+- **Login tanpa password:** Google, GitHub, email + OTP.
+- **Tamu:** max 5 chat per 30 menit (IP + device_id).
+- **API key client:** `sk-aisenpai-...`, OpenAI-compatible
+  (`/v1/chat/completions`) untuk agent lain seperti Hermes.
+
+## Struktur
 
 ```
 AiSenpai/
-├── docs/                  # Desain, kebutuhan, keputusan — ini dulu yang diisi
-│   ├── 01-requirements.md # Kebutuhan Rams (TODO: isi bareng)
-│   ├── 02-architecture.md # Arsitektur web + Android + backend proxy
-│   ├── 03-api-contract.md # Kontrak /api/chat yang dipakai web & Android
-│   └── 04-decisions.md    # ADR — keputusan yang sudah diambil
-├── web/                   # Web — SvelteKit + Netlify (rencana, belum dibuat)
-├── android/               # Android — Kotlin + Jetpack Compose (rencana, belum dibuat)
-└── backend/               # Proxy — Netlify Function / SvelteKit +server.ts (rencana)
+├── docs/
+│   ├── 01-requirements.md   # kebutuhan v2 (Rust + role + Tokopay + auth + tamu + API key)
+│   ├── 02-architecture.md   # arsitektur Rust + VPS
+│   ├── 03-api-contract.md   # kontrak API lengkap
+│   ├── 04-decisions.md      # ADR-001 s.d. 015
+│   └── 05-code-structure.md # rancangan struktur kode Rust
+├── backend/                 # Rust — Axum + SQLx + PostgreSQL
+│   ├── Cargo.toml
+│   ├── .env.example
+│   ├── README.md            # cara jalanin lokal (untuk belajar Rust)
+│   ├── schema.sql           # canonical schema (15 tabel, sudah dites)
+│   ├── migrations/0001_init.sql  # = schema.sql
+│   └── src/                 # kerangka modul (main/config/db/routes/services)
+├── web/                     # SvelteKit + Netlify (rencana, belum dibuat)
+└── android/                 # Kotlin + Jetpack Compose (rencana, belum dibuat)
 ```
 
 ## Upstream API (sudah terverifikasi hidup)
@@ -27,17 +48,24 @@ AiSenpai/
 - Request: `{"model":"muse-chat","messages":[{"role":"user","content":"..."}]}`
 - Response: OpenAI-compatible `chat.completion`, `model: "muse-spark"`, `usage` selalu 0.
 - Streaming: `stream: true` (SSE), first token 2–3 detik.
-- Juga tersedia: `/v1/images/generations`, `/v1/videos` (async), `/v1/messages`.
 
 ## Aturan keamanan (tidak bisa ditawar)
 
-- API key muse2api (`MUSE2API_KEY`) adalah **key admin** — JANGAN pernah taruh di web JS atau APK.
-- Web + Android hanya manggil proxy kita sendiri (`/api/chat`).
-- Proxy pegang key di env server (Netlify Environment Variables), nerusin request ke upstream, dan tidak pernah mengembalikan URL/key upstream ke client.
-- Detail lengkap: `docs/02-architecture.md`.
+- API key muse2api (`MUSE2API_KEY`) adalah **key admin** — JANGAN
+  pernah taruh di web JS atau APK. Hanya backend Rust yang pegang,
+  dari env server.
+- Tidak ada kolom password / IP mentah / API key mentah / kode OTP
+  mentah di database — hanya hash.
+- VIP hanya aktif lewat webhook Tokopay terverifikasi + cek-ulang
+  status dari server. Jangan pernah dari redirect browser.
+- Detail lengkap: `docs/02-architecture.md` + `backend/schema.sql`.
 
-## Cara pakai repo ini (fase desain)
+## Cara pakai repo ini
 
-1. Rams jelasin kebutuhan di chat — ane catat ke `docs/01-requirements.md`.
-2. Ane update `docs/02-architecture.md` + `docs/03-api-contract.md` sesuai kebutuhan itu.
-3. Kalau desain disetujui Rams, baru mulai nulis kode di `web/`, `android/`, `backend/`.
+1. Baca `docs/01-requirements.md` (kebutuhan) + `docs/05-code-structure.md`
+   (urutan implementasi buat belajar Rust).
+2. Jalankan schema: `psql dbname=aisenpai -f backend/schema.sql`
+   (atau `sqlx migrate run` — lihat `backend/README.md`).
+3. Isi TODO Rams di `docs/01-requirements.md` §13 (harga VIP,
+   provider email OTP, domain, batas pesan) sebelum implementasi
+   pembayaran.

@@ -1,0 +1,215 @@
+# 05 — Rancangan Struktur Kode (Rust)
+
+> Status: RANCANGAN — disetujui Rams 8 Des 00:21 WIB (Rust, role + limit,
+> Tokopay, auth Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key
+> OpenAI-compatible). Kode di `backend/src/` saat ini baru kerangka
+> (TODO) — implementasi per modul menyusul satu per satu.
+
+## 0. Ringkasan keputusan (detail di `04-decisions.md` ADR-009 s.d. 014)
+
+- Bahasa backend: **Rust** (Rams mau belajar Rust).
+- Framework: **Axum** (Tokio) + **SQLx** (PostgreSQL) + **serde**.
+- Database: **PostgreSQL 16** — `backend/schema.sql` (canonical) =
+  `backend/migrations/0001_init.sql`. Sudah dites: jalan 2x di
+  Postgres 16 bersih (exit 0, idempotent), 15 tabel, seed benar,
+  3 negative-check ditolak DB (email duplikat beda huruf, conversation
+  tanpa owner, guest count 6).
+- Hosting backend: **VPS always-on** (systemd + reverse proxy), BUKAN
+  Netlify Function — butuh DB, sesi, pembayaran, dan state rate-limit.
+  Web tetap SvelteKit + Netlify, Android tetap Kotlin — keduanya
+  manggil API Rust ini, bukan muse2api langsung.
+- Model: hanya `muse-spark` yang `available`. Model lain
+  `coming_soon` — JANGAN seed nama palsu.
+
+## 1. Peta repo
+
+```
+AiSenpai/
+├── docs/
+│   ├── 01-requirements.md   # kebutuhan (v2: Rust + role + Tokopay + auth + tamu + API key)
+│   ├── 02-architecture.md   # arsitektur Rust + VPS (pengganti proxy Netlify)
+│   ├── 03-api-contract.md   # kontrak API lengkap (auth/chat/models/keys/payments)
+│   ├── 04-decisions.md      # ADR-001 s.d. 014
+│   └── 05-code-structure.md # file ini
+├── backend/                 # Rust — Axum + SQLx + PostgreSQL
+│   ├── Cargo.toml           # workspace + dependensi (lihat §2)
+│   ├── .env.example         # daftar env, TANPA nilai asli
+│   ├── README.md            # cara jalanin lokal (untuk belajar Rust)
+│   ├── schema.sql           # canonical schema (baca + review di sini)
+│   ├── migrations/
+│   │   ├── 0001_init.sql    # = schema.sql, dipakai sqlx migrate
+│   │   └── README.md        # aturan migrasi (jangan edit 0001 sesudah deploy)
+│   └── src/
+│       ├── main.rs          # entrypoint: baca env, konek DB, pasang router, serve
+│       ├── config.rs        # struct Config dari env (semua secret dari env)
+│       ├── db.rs            # PgPool SQLx
+│       ├── error.rs         # AppError -> status HTTP + JSON {error:{code,message}}
+│       ├── auth.rs          # JWT (access 15 mnt) + hash refresh/OTP/API-key (SHA-256)
+│       ├── tokens.rs        # estimasi token (CJK=1, lain=1/4 karakter)
+│       ├── middleware/
+│       │   ├── auth.rs      # Bearer JWT -> user, atau Bearer API key -> user
+│       │   └── guest.rs     # identifikasi tamu (ip_hash + device_id dari header)
+│       ├── models/          # struct serde <-> tabel (users, conversations, ...)
+│       │   └── mod.rs
+│       ├── routes/
+│       │   ├── mod.rs       # gabung semua router + /healthz
+│       │   ├── auth.rs      # Google/GitHub/email-OTP/sessions
+│       │   ├── chat.rs      # /api/chat + /api/conversations + /api/messages
+│       │   ├── openai.rs    # /v1/chat/completions + /v1/models (API key)
+│       │   ├── keys.rs      # /api/keys (buat/list/revoke API key)
+│       │   ├── payments.rs  # /api/payments/* + webhook Tokopay
+│       │   └── admin.rs     # /api/admin/* (role admin saja)
+│       └── services/
+│           ├── mod.rs
+│           ├── limits.rs    # role efektif + cek kuota mingguan (FOR UPDATE)
+│           ├── upstream.rs  # client muse2api (reqwest, SSE passthrough)
+│           ├── guest.rs     # jatah tamu 5 chat / 30 menit
+│           ├── tokopay.rs   # signature MD5 + create order + cek status
+│           ├── billing.rs   # paid -> subscription + role vip (idempotent)
+│           └── mail.rs      # kirim OTP email (provider menyusul)
+├── web/                     # SvelteKit + Netlify (rencana, belum dibuat)
+└── android/                 # Kotlin + Jetpack Compose (rencana, belum dibuat)
+```
+
+## 2. `backend/Cargo.toml` — dependensi inti
+
+```toml
+[package]
+name = "aisenpai-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", features = ["postgres", "runtime-tokio", "uuid", "chrono", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+jsonwebtoken = "9"
+reqwest = { version = "0.12", features = ["json", "stream"] }
+sha2 = "0.10"
+md5 = "0.7"          # HANYA untuk signature Tokopay (MD5), bukan untuk password/hash rahasia
+rand = "0.8"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+dotenvy = "0.15"
+```
+
+Catatan belajar Rust (buat Rams):
+- `axum` = framework HTTP-nya (kayak Express/chi, tapi Rust).
+- `sqlx` = query SQL langsung (tanpa ORM berat) — schema.sql yang
+  jadi sumber kebenaran, bukan model Rust-nya.
+- `md5` di sini BUKAN untuk keamanan password — Tokopay memang
+  memakai MD5 untuk signature (`md5(merchant:secret:ref)`). Password
+  tidak ada di proyek ini (login tanpa password).
+
+## 3. Alur utama (baca ini sebelum nulis kode)
+
+### 3.1 Chat user login — `POST /api/chat`
+1. Middleware auth: Bearer JWT -> `users.id` + `role`.
+2. `services/limits.rs`: hitung role efektif (admin / vip aktif /
+   free), ambil `weekly_token_limit` dari `plans`, kunci baris
+   `user_token_usage_weekly` (`SELECT ... FOR UPDATE`), tolak 429
+   bila kuota minggu ini habis. Admin dilewati (limit NULL).
+3. Validasi: model `status='available'`, messages tidak kosong,
+   panjang total dibatasi (mis. 100k karakter — TODO tentukan angka).
+4. Simpan pesan user ke `messages` (estimasi prompt dihitung dulu).
+5. `services/upstream.rs`: POST ke muse2api
+   `/v1/chat/completions` dengan `stream=true`, teruskan SSE ke
+   client sambil merangkai jawaban lengkap.
+6. Setelah selesai: simpan pesan assistant + estimasi completion,
+   tambah `total_tokens` ke `user_token_usage_weekly` dalam transaksi
+   yang sama. Kalau upstream gagal di tengah, jangan tambah kuota
+   untuk jawaban yang tidak lengkap.
+
+### 3.2 Chat tamu — `POST /api/chat` tanpa JWT
+1. Middleware guest: baca `X-Device-Id` + IP -> `ip_hash` (SHA-256).
+2. `services/guest.rs`: bulatkan waktu ke jendela 30 menit, kunci
+   baris `guest_limits`, tolak 429 bila `chat_count` sudah 5.
+   Increment di transaksi yang sama dengan pembuatan conversation.
+3. Conversation dibuat dengan `user_id=NULL`,
+   `guest_device_id` + `guest_ip_hash` terisi. History tamu hanya
+   bisa dibuka dari device yang sama (device_id cocok).
+
+### 3.3 Login email + OTP — `POST /api/auth/email/start` + `/finish`
+1. Start: buat kode 6 digit acak, simpan HANYA `code_hash`
+   (SHA-256 + pepper env) ke `email_otps`, kirim via `services/mail.rs`.
+   Expires 10 menit. Rate-limit: max 3 OTP/jam per email (TODO).
+2. Finish: cek hash (constant-time), cek `attempts < 5`,
+   `expires_at > now()`, `used_at IS NULL`. Kalau lolos: tandai
+   `used_at`, cari/buat user + identity `email`, buat session
+   (refresh hash), balas access JWT (15 mnt) + refresh token.
+3. Google/GitHub: alur OAuth standar (authorization code ->
+   token -> userinfo -> cari/buat user + identity). Detail
+   client-id/secret di env, callback URL didaftarkan di provider.
+
+### 3.4 API key client (Hermes / agent lain) — `POST /v1/chat/completions`
+1. Middleware auth: header `Authorization: Bearer sk-aisenpai-...`
+   -> SHA-256 -> cari di `api_keys` (`is_active`, belum expired).
+2. Update `last_used_at` (best-effort, jangan gagalkan request).
+3. Limit token = limit pemilik key (role user itu), sama seperti
+   3.1. Bedanya: tidak ada session/JWT, dan response HARUS
+   OpenAI-compatible persis (lihat `03-api-contract.md` §5).
+4. `GET /v1/models`: daftar model dari tabel `models` — hanya
+   yang `status='available'`, plus yang `coming_soon` dengan
+   penanda (client tidak boleh memilihnya).
+
+### 3.5 Bayar VIP — Tokopay
+1. `POST /api/payments/create`: user login, pilih plan `vip` +
+   channel (QRIS/BRIVA/...). Backend hitung harga dari tabel
+   `plans` (JANGAN percaya harga dari client), buat `reference`
+   unik `AIS-<yyyymmdd>-<acak>`, simpan payment `pending`,
+   panggil Tokopay `POST https://api.tokopay.id/v1/order`
+   dengan signature `md5(merchant_id:secret:reference)`.
+2. Balas `checkout_url` / `qr_url` / `va_number` + `expires_at`.
+3. Webhook `POST /api/payments/webhook/tokopay`: verifikasi
+   signature, simpan ke `webhook_events` (idempotensi — duplikat
+   ditolak), lalu CEK ULANG status ke Tokopay dari server.
+   Hanya bila status benar `Success`/`Completed`: `billing.rs`
+   tandai payment `paid`, buat `subscriptions` 30 hari, ubah
+   `users.role='vip'` — semua dalam satu transaksi.
+4. Backup bila webhook tidak datang: `POST /api/payments/:id/check`
+   (tombol "Cek Pembayaran" di client) — alur cek-ulang yang sama.
+   JANGAN aktifkan VIP dari redirect browser.
+
+## 4. Env yang dibutuhkan (lihat `backend/.env.example`)
+
+```
+DATABASE_URL=postgres://user:pass@localhost:5432/aisenpai
+MUSE2API_BASE_URL=https://muse2api.app-premium.my.id
+MUSE2API_KEY=<key admin upstream — JANGAN commit>
+JWT_SECRET=<acak panjang — JANGAN commit>
+OTP_PEPPER=<acak panjang — JANGAN commit>
+GOOGLE_CLIENT_ID= / GOOGLE_CLIENT_SECRET=
+GITHUB_CLIENT_ID= / GITHUB_CLIENT_SECRET=
+TOKOPAY_MERCHANT_ID= / TOKOPAY_SECRET_KEY=
+TOKOPAY_API_URL=https://api.tokopay.id
+APP_BASE_URL=https://aisenpai.web.id
+```
+
+Semua secret hanya di env server / VPS — tidak ada di repo, tidak ada
+di `schema.sql`, tidak ada di log.
+
+## 5. Urutan implementasi yang disarankan (buat belajar Rust)
+
+1. `main.rs` + `/healthz` + koneksi DB (jalan dulu, tanpa auth).
+2. `models` + `GET /v1/models` (baca tabel models).
+3. Auth email-OTP (paling gampang dites, tanpa OAuth dulu).
+4. Chat login + limit mingguan + upstream SSE (inti produk).
+5. Tamu + API key (`/v1/chat/completions`).
+6. Google/GitHub OAuth.
+7. Tokopay (create + webhook + cek) — PALING AKHIR, setelah harga
+   VIP final diputuskan Rams. Jangan aktifkan pembayaran sebelum
+   dites end-to-end dengan nominal kecil.
+8. Admin endpoints + audit log.
+
+## 6. Yang belum diputuskan (TODO Rams)
+
+- Harga VIP final (di `plans` masih 0 = placeholder).
+- Provider kirim email OTP (SMTP siapa?).
+- Domain API Rust (mis. `api.aisenpai.web.id`?) + domain web.
+- Batas panjang pesan / jumlah messages per chat (angka pastinya).
+- Apakah history tamu boleh dipindah ke akun login (migrasi tamu)?
