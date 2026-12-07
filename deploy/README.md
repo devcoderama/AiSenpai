@@ -89,7 +89,6 @@ Jalankan ulang installer yang sama — ia `fetch + reset --hard` ke
 - `aisenpai2api.app-premium.my.id` → A record ke IP VPS (sebelum
   sertifikat HTTPS bisa terbit).
 - `app-premium.my.id` → Vercel (web client, §2).
-- `admin.app-premium.my.id` → Vercel (dashboard admin, §2).
 
 ### Catatan keamanan
 
@@ -128,7 +127,6 @@ Custom domain (sudah ditambahkan ke project, tinggal arahkan DNS):
 | Domain | Project | CNAME target (di Cloudflare) |
 |---|---|---|
 | `app-premium.my.id` | `aisenpai-web` | `cname.vercel-dns.com` |
-| `admin.app-premium.my.id` | `aisenpai-admin` | `cname.vercel-dns.com` |
 
 Di Cloudflare, pasang CNAME di atas sebagai **DNS-only (awan abu-abu)**
 dulu sampai Vercel menerbitkan sertifikat; setelah itu boleh

@@ -38,8 +38,8 @@ melihat URL/key upstream, key Tokopay, atau JWT secret.
   pengaturan (system prompt, model, API key, pemakaian mingguan,
   upgrade VIP + bayar Tokopay).
 - **Dashboard admin — `admin-web/` — domain
-  `https://admin.app-premium.my.id`:** SvelteKit, adapter Netlify,
-  hosting Netlify terpisah. Halaman: ringkasan usage, pengguna +
+  `https://aisenpai-teal.vercel.app` (URL bawaan Vercel):** SvelteKit, adapter Vercel,
+  hosting Vercel terpisah. Halaman: ringkasan usage, pengguna +
   ubah role, pembayaran, audit log. Login email+OTP (OAuth mendarat
   di web client, bukan dashboard). Gaya dashboard Rams: tombol aksi
   satu baris rata tengah (scroll), toggle Tokopay, tabel pendek +

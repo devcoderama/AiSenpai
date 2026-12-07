@@ -957,7 +957,11 @@
 	}
 	.menu-backdrop {
 		background: transparent;
-		z-index: 40;
+		/* HARUS di bawah sidebar (z-index 35): sidebar membentuk stacking
+		   context sendiri, jadi popover di dalamnya (z-index 50) tidak bisa
+		   mengalahkan backdrop bila backdrop di atas 35 — semua tombol menu
+		   sidebar (profil + "..." riwayat) jadi tidak bisa diklik. */
+		z-index: 20;
 	}
 
 	/* ---------- Sidebar ---------- */
@@ -1252,6 +1256,11 @@
 		padding: 0.5rem 0.7rem 0.7rem;
 		border-bottom: 1px solid var(--border);
 		margin-bottom: 0.4rem;
+	}
+	.profile-head > div {
+		/* Wajib min-width: 0 supaya email panjang bisa terpotong ellipsis
+		   (tanpa ini flex item tidak mau mengecil dan email keluar kotak). */
+		min-width: 0;
 	}
 	.item-pop {
 		top: calc(100% - 4px);
