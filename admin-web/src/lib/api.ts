@@ -350,13 +350,29 @@ export async function removeUserCookie(
 	return apiAuth(`/api/admin/users/${id}/cookies/${cookieId}`, { method: 'DELETE' });
 }
 
+// Locale tampilan mengikuti preferensi bahasa dashboard ("aisenpai-lang").
+// Guard localStorage: fungsi ini bisa dipanggil saat SSR.
+function adminLocale(): 'id-ID' | 'en-US' {
+	if (typeof localStorage === 'undefined') return 'id-ID';
+	try {
+		const raw = localStorage.getItem('aisenpai-lang');
+		if (raw === 'en') return 'en-US';
+		if (raw === 'id') return 'id-ID';
+		if (typeof navigator !== 'undefined' && !navigator.language.toLowerCase().startsWith('id'))
+			return 'en-US';
+	} catch {
+		/* abaikan */
+	}
+	return 'id-ID';
+}
+
 export function formatRupiah(n: number): string {
-	return 'Rp' + n.toLocaleString('id-ID');
+	return 'Rp' + n.toLocaleString(adminLocale());
 }
 
 export function formatDate(iso: string | null): string {
 	if (!iso) return '—';
-	return new Date(iso).toLocaleString('id-ID', {
+	return new Date(iso).toLocaleString(adminLocale(), {
 		day: 'numeric',
 		month: 'short',
 		year: 'numeric',

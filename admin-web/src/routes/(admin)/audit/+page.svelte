@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { fetchAuditLogs, formatDate, HttpError, type AuditLog } from '$lib/api';
 	import { auditCache } from '$lib/cache';
+	import { dict, t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 
 	const PAGE_SIZE = 20;
@@ -25,7 +26,7 @@
 			hasMore = res.audit_logs.length === PAGE_SIZE;
 			auditCache.set(res.audit_logs);
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal memuat audit log.';
+			error = e instanceof HttpError ? e.message : t().audit.loadError;
 		} finally {
 			loading = false;
 		}
@@ -35,7 +36,11 @@
 		const d = log.detail as Record<string, unknown> | null;
 		if (!d) return '—';
 		if (log.action === 'role_change') {
-			return `${String(d.email ?? '')}: ${String(d.old_role ?? '?')} → ${String(d.new_role ?? '?')}`;
+			return t().audit.roleChange(
+				String(d.email ?? ''),
+				String(d.old_role ?? '?'),
+				String(d.new_role ?? '?')
+			);
 		}
 		return JSON.stringify(d).slice(0, 80);
 	}
@@ -47,25 +52,39 @@
 	);
 </script>
 
-<h1>Audit Log</h1>
-<p class="muted">Siapa melakukan apa, kapan. Klik baris untuk melihat detail lengkap.</p>
+<svelte:head>
+	<title>{$dict.audit.title} — AiSenpai {$dict.common.admin}</title>
+</svelte:head>
+
+<h1>{$dict.audit.title}</h1>
+<p class="muted">{$dict.audit.hint}</p>
 
 <div class="card">
-	<label for="filter">Filter aksi (mis. role_change)</label>
-	<input id="filter" type="search" placeholder="role_change" bind:value={filterAction} />
+	<label for="filter">{$dict.audit.filterLabel}</label>
+	<input
+		id="filter"
+		type="search"
+		placeholder={$dict.audit.filterPlaceholder}
+		bind:value={filterAction}
+	/>
 </div>
 
 {#if loading}
-	<p class="muted">Memuat…</p>
+	<p class="muted">{$dict.common.loading}</p>
 {:else if error}
 	<div class="error">{error}</div>
-	<div class="actions"><button onclick={() => muat(offset)}>Coba lagi</button></div>
+	<div class="actions"><button onclick={() => muat(offset)}>{$dict.common.retry}</button></div>
 {:else}
 	<div class="card">
 		<div class="table-wrap">
 			<table>
 				<thead>
-					<tr><th>Aktor</th><th>Aksi</th><th>Detail</th><th>Waktu</th></tr>
+					<tr>
+						<th>{$dict.audit.colActor}</th>
+						<th>{$dict.audit.colAction}</th>
+						<th>{$dict.audit.colDetail}</th>
+						<th>{$dict.audit.colTime}</th>
+					</tr>
 				</thead>
 				<tbody>
 					{#each filtered as log}
@@ -77,14 +96,18 @@
 						</tr>
 					{/each}
 					{#if filtered.length === 0}
-						<tr><td colspan="4" class="muted">Tidak ada log.</td></tr>
+						<tr><td colspan="4" class="muted">{$dict.audit.empty}</td></tr>
 					{/if}
 				</tbody>
 			</table>
 		</div>
 		<div class="pager">
-			<button disabled={offset === 0} onclick={() => muat(offset - PAGE_SIZE)}>‹ Sebelumnya</button>
-			<button disabled={!hasMore} onclick={() => muat(offset + PAGE_SIZE)}>Berikutnya ›</button>
+			<button disabled={offset === 0} onclick={() => muat(offset - PAGE_SIZE)}
+				>{$dict.common.prev}</button
+			>
+			<button disabled={!hasMore} onclick={() => muat(offset + PAGE_SIZE)}
+				>{$dict.common.next}</button
+			>
 		</div>
 	</div>
 {/if}

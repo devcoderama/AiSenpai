@@ -1,17 +1,65 @@
-/* Tema gelap dashboard admin AiSenpai. */
-:root {
-	--bg: #0d1117;
-	--bg-soft: #161b22;
-	--bg-card: #1c2330;
-	--border: #2d3748;
-	--text: #e6edf3;
-	--muted: #8b949e;
-	--accent: #2f81f7;
-	--accent-soft: #1f6feb;
-	--green: #3fb950;
-	--red: #f85149;
-	--amber: #d29922;
-	--radius: 10px;
+/* Admin AiSenpai — tema ala ChatGPT: monokrom hitam-putih-abu-abu.
+   Light default; dark lewat [data-theme="dark"] pada <html>.
+   Preferensi tema diatur modul src/lib/theme.ts (+ script inline app.html).
+   Token disalin dari web client supaya kedua aplikasi terasa satu produk. */
+
+:root,
+[data-theme='light'] {
+	--bg: #fcfcfc;
+	--bg-2: #f9f9f9;
+	--sidebar-bg: #fcfcfc;
+	--sidebar-hover: #f3f3f3;
+	--surface: #ffffff;
+	--surface-2: #f9f9f9;
+	--border: #e5e5e5;
+	--border-strong: #d4d4d4;
+	--text: #0d0d0d;
+	--muted: #5d5d5d;
+	--placeholder: #8e8e8e;
+	--accent: #0d0d0d;
+	--on-accent: #ffffff;
+	--link: #2563eb;
+	--danger: #dc2626;
+	--danger-bg: #fef2f2;
+	--danger-border: #fecaca;
+	--success: #15803d;
+	--success-bg: #f0fdf4;
+	--success-border: #bbf7d0;
+	--gold-bg: #fef9c3;
+	--gold-border: #fde047;
+	--gold-text: #854d0e;
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.05);
+	--shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.16);
+	--radius: 16px;
+	--radius-sm: 10px;
+}
+
+[data-theme='dark'] {
+	--bg: #212121;
+	--bg-2: #171717;
+	--sidebar-bg: #171717;
+	--sidebar-hover: #2f2f2f;
+	--surface: #2a2a2a;
+	--surface-2: #171717;
+	--border: #2f2f2f;
+	--border-strong: #424242;
+	--text: #ececec;
+	--muted: #a3a3a3;
+	--placeholder: #8e8e8e;
+	--accent: #ececec;
+	--on-accent: #171717;
+	--link: #8ab4f8;
+	--danger: #ff6b6b;
+	--danger-bg: #2a1416;
+	--danger-border: #5b2326;
+	--success: #4ade80;
+	--success-bg: #122b1a;
+	--success-border: #1f5c33;
+	--gold-bg: #3a2a00;
+	--gold-border: #8a6d00;
+	--gold-text: #ffd75e;
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.3);
+	--shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
 
 * {
@@ -22,18 +70,29 @@ html,
 body {
 	margin: 0;
 	padding: 0;
+}
+
+body {
 	background: var(--bg);
 	color: var(--text);
-	font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-	font-size: 15px;
-	line-height: 1.5;
+	font-family:
+		system-ui,
+		-apple-system,
+		'Segoe UI',
+		Roboto,
+		'Helvetica Neue',
+		Arial,
+		sans-serif;
+	font-size: 16px;
+	line-height: 1.55;
+	min-height: 100vh;
+	-webkit-font-smoothing: antialiased;
 }
 
 a {
-	color: var(--accent);
+	color: var(--link);
 	text-decoration: none;
 }
-
 a:hover {
 	text-decoration: underline;
 }
@@ -52,31 +111,160 @@ p {
 	margin: 0.25rem 0;
 }
 
-.muted {
-	color: var(--muted);
+button {
+	font: inherit;
+	cursor: pointer;
+	color: inherit;
+	background: var(--surface);
+	border: 1px solid var(--border-strong);
+	border-radius: 999px;
+	padding: 0.5rem 1rem;
+}
+button:hover {
+	background: var(--sidebar-hover);
+}
+button:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+	outline: 2px solid var(--link);
+	outline-offset: 2px;
+}
+
+input,
+textarea,
+select {
+	font: inherit;
+	color: var(--text);
+	background: var(--surface);
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-sm);
+	padding: 0.6rem 0.8rem;
+	width: 100%;
+}
+input::placeholder,
+textarea::placeholder {
+	color: var(--placeholder);
+}
+input:focus,
+textarea:focus,
+select:focus {
+	outline: none;
+	border-color: var(--text);
+}
+
+label {
+	display: block;
+	font-size: 0.9rem;
+	font-weight: 600;
+	margin: 0.75rem 0 0.25rem;
+}
+
+/* Tombol utama ala ChatGPT: hitam (light) / putih (dark), bentuk pil. */
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.5rem;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-weight: 600;
+	padding: 0.65rem 1.25rem;
+	border-radius: 999px;
+	border: 1px solid transparent;
+	transition:
+		background 0.15s,
+		opacity 0.15s;
+	white-space: nowrap;
+}
+.btn:hover {
+	opacity: 0.85;
+	text-decoration: none;
+}
+.btn-ghost {
+	background: var(--surface);
+	color: var(--text);
+	border: 1px solid var(--border-strong);
+}
+.btn-ghost:hover {
+	background: var(--sidebar-hover);
+	opacity: 1;
+}
+.btn-danger {
+	background: var(--danger-bg);
+	color: var(--danger);
+	border: 1px solid var(--danger-border);
+}
+.btn-sm {
+	padding: 0.4rem 0.9rem;
 	font-size: 0.9rem;
 }
 
-.container {
-	max-width: 960px;
-	margin: 0 auto;
-	padding: 1rem;
+/* Tombol ikon bulat (hamburger, tutup sidebar). */
+.icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 2.25rem;
+	height: 2.25rem;
+	border-radius: 999px;
+	border: none;
+	background: transparent;
+	color: var(--muted);
+	flex-shrink: 0;
+	padding: 0;
+}
+.icon-btn:hover {
+	background: var(--sidebar-hover);
+	color: var(--text);
+}
+.icon-btn svg {
+	width: 1.25rem;
+	height: 1.25rem;
 }
 
-.card {
-	background: var(--bg-card);
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	padding: 1rem;
-	margin-bottom: 1rem;
+/* Alias lama (dipakai ConfirmBar & beberapa halaman): tampilannya
+   disamakan dengan tombol baru supaya tidak ada yang tertinggal. */
+button.primary,
+.btn.primary {
+	background: var(--accent);
+	color: var(--on-accent);
+	border: 1px solid transparent;
+	border-radius: 999px;
+	font-weight: 600;
+	padding: 0.65rem 1.25rem;
+}
+button.danger {
+	background: var(--danger-bg);
+	color: var(--danger);
+	border: 1px solid var(--danger-border);
+	border-radius: 999px;
+	font-weight: 600;
+	padding: 0.65rem 1.25rem;
+}
+button.warn {
+	background: var(--gold-bg);
+	color: var(--gold-text);
+	border: 1px solid var(--gold-border);
+	border-radius: 999px;
+	font-weight: 600;
+	padding: 0.65rem 1.25rem;
 }
 
 /* Tombol aksi: SELALU satu baris rata tengah, bisa di-scroll ke samping.
-   JANGAN pernah menumpuk tombol vertikal (preferensi Rams). */
+   JANGAN pernah menumpuk tombol vertikal (preferensi Rams).
+   `safe center`: tetap di tengah bila muat; bila meluap, rata kiri supaya
+   tombol pertama tetap bisa di-scroll (justify-content: center biasa
+   memotong tombol pertama di kiri dan tidak bisa di-scroll balik). */
 .actions {
 	display: flex;
 	flex-direction: row;
-	justify-content: center;
+	justify-content: safe center;
 	gap: 0.5rem;
 	overflow-x: auto;
 	padding: 0.25rem 0;
@@ -84,89 +272,96 @@ p {
 	scrollbar-width: thin;
 }
 
-button,
-.btn {
-	display: inline-block;
+.card {
+	background: var(--surface);
 	border: 1px solid var(--border);
-	border-radius: 8px;
-	background: var(--bg-soft);
-	color: var(--text);
-	padding: 0.5rem 1rem;
-	font-size: 0.95rem;
-	cursor: pointer;
-	text-align: center;
+	border-radius: var(--radius);
+	padding: 1.25rem;
+	margin-bottom: 1rem;
 }
 
-button:hover,
-.btn:hover {
-	border-color: var(--accent);
-	text-decoration: none;
+.container {
+	max-width: 960px;
+	margin: 0 auto;
+	padding: 1.5rem 1rem 3rem;
 }
 
-button:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
-}
-
-button.primary,
-.btn.primary {
-	background: var(--accent-soft);
-	border-color: var(--accent-soft);
-	color: #fff;
-}
-
-button.danger {
-	background: #3d1a1a;
-	border-color: var(--red);
-	color: #ffb3b3;
-}
-
-button.warn {
-	background: #3a2f10;
-	border-color: var(--amber);
-	color: #ffd479;
-}
-
-input,
-select {
-	width: 100%;
-	background: var(--bg-soft);
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	color: var(--text);
-	padding: 0.6rem 0.75rem;
-	font-size: 1rem;
-}
-
-input:focus,
-select:focus {
-	outline: 2px solid var(--accent);
-	outline-offset: 0;
-}
-
-label {
-	display: block;
-	font-size: 0.9rem;
+.muted {
 	color: var(--muted);
-	margin: 0.75rem 0 0.25rem;
+	font-size: 0.9rem;
+}
+.small {
+	font-size: 0.85rem;
 }
 
 .error {
-	background: #3d1a1a;
-	border: 1px solid var(--red);
-	border-radius: 8px;
-	color: #ffb3b3;
-	padding: 0.75rem 1rem;
+	color: var(--danger);
+	background: var(--danger-bg);
+	border: 1px solid var(--danger-border);
+	border-radius: var(--radius-sm);
+	padding: 0.6rem 0.8rem;
+	margin: 0.75rem 0;
+}
+.success {
+	color: var(--success);
+	background: var(--success-bg);
+	border: 1px solid var(--success-border);
+	border-radius: var(--radius-sm);
+	padding: 0.6rem 0.8rem;
 	margin: 0.75rem 0;
 }
 
-.success {
-	background: #122b18;
-	border: 1px solid var(--green);
-	border-radius: 8px;
-	color: #9be8a9;
-	padding: 0.75rem 1rem;
-	margin: 0.75rem 0;
+.field {
+	margin-bottom: 1rem;
+}
+
+code {
+	background: var(--sidebar-hover);
+	padding: 0.15rem 0.4rem;
+	border-radius: 6px;
+	font-size: 0.9em;
+	word-break: break-all;
+}
+
+.progress {
+	height: 8px;
+	background: var(--sidebar-hover);
+	border-radius: 999px;
+	overflow: hidden;
+}
+.progress > div {
+	height: 100%;
+	background: var(--accent);
+	border-radius: 999px;
+}
+
+/* Pil (segmented control) ala ChatGPT. */
+.pill-group {
+	display: inline-flex;
+	background: var(--sidebar-hover);
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding: 3px;
+	gap: 2px;
+}
+.pill-group button {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.45rem;
+	padding: 0.45rem 0.9rem;
+	border-radius: 999px;
+	font-size: 0.9rem;
+	font-weight: 500;
+	color: var(--muted);
+}
+.pill-group button:hover {
+	color: var(--text);
+}
+.pill-group button.active {
+	background: var(--surface);
+	color: var(--text);
+	box-shadow: var(--shadow);
+	font-weight: 600;
 }
 
 /* Tabel pendek: kolom ringkas saja, detail ada di halaman detail. */
@@ -195,7 +390,7 @@ tbody tr {
 }
 
 tbody tr:hover {
-	background: var(--bg-soft);
+	background: var(--sidebar-hover);
 }
 
 .table-wrap {
@@ -204,66 +399,54 @@ tbody tr:hover {
 
 .badge {
 	display: inline-block;
+	font-size: 0.75rem;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	padding: 0.15rem 0.5rem;
 	border-radius: 999px;
-	padding: 0.1rem 0.6rem;
-	font-size: 0.8rem;
-	font-weight: 600;
-}
-
-.badge-admin {
-	background: #3d1a1a;
-	color: #ffb3b3;
-}
-
-.badge-vip {
-	background: #3a2f10;
-	color: #ffd479;
-}
-
-.badge-free {
-	background: var(--bg-soft);
-	color: var(--muted);
+	background: var(--surface-2);
 	border: 1px solid var(--border);
+	color: var(--muted);
 }
-
-.badge-paid {
-	background: #122b18;
-	color: #9be8a9;
+.badge-admin {
+	background: var(--danger-bg);
+	border-color: var(--danger-border);
+	color: var(--danger);
 }
-
-.badge-pending {
-	background: #3a2f10;
-	color: #ffd479;
+.badge-vip {
+	background: var(--gold-bg);
+	border-color: var(--gold-border);
+	color: var(--gold-text);
 }
-
+.badge-free {
+	color: var(--muted);
+}
+.badge-paid,
+.badge-active {
+	background: var(--success-bg);
+	border-color: var(--success-border);
+	color: var(--success);
+}
+.badge-pending,
+.badge-rate_limited {
+	background: var(--gold-bg);
+	border-color: var(--gold-border);
+	color: var(--gold-text);
+}
 .badge-failed,
 .badge-expired,
-.badge-cancelled {
-	background: #3d1a1a;
-	color: #ffb3b3;
-}
-
-/* Status cookie upstream (Modul 10). */
-.badge-active {
-	background: #122b18;
-	color: #9be8a9;
-}
-
+.badge-cancelled,
 .badge-dead,
 .badge-blocked {
-	background: #3d1a1a;
-	color: #ffb3b3;
+	background: var(--danger-bg);
+	border-color: var(--danger-border);
+	color: var(--danger);
 }
-
-.badge-rate_limited {
-	background: #3a2f10;
-	color: #ffd479;
-}
-
 .badge-disabled {
-	background: var(--bg-soft);
-	color: var(--muted);
+	background: var(--surface-2);
 	border: 1px solid var(--border);
+	color: var(--muted);
 }
 
 /* Kartu ringkasan. */
@@ -275,7 +458,7 @@ tbody tr:hover {
 }
 
 .stat {
-	background: var(--bg-card);
+	background: var(--surface);
 	border: 1px solid var(--border);
 	border-radius: var(--radius);
 	padding: 0.9rem 1rem;
@@ -291,49 +474,8 @@ tbody tr:hover {
 	font-size: 0.85rem;
 }
 
-/* Navigasi atas: satu baris, bisa di-scroll ke samping di HP. */
-.topnav {
-	display: flex;
-	flex-direction: row;
-	gap: 0.25rem;
-	overflow-x: auto;
-	white-space: nowrap;
-	background: var(--bg-soft);
-	border-bottom: 1px solid var(--border);
-	padding: 0.5rem 0.75rem;
-	position: sticky;
-	top: 0;
-	z-index: 10;
-	scrollbar-width: thin;
-}
-
-.topnav a {
-	color: var(--text);
-	padding: 0.45rem 0.8rem;
-	border-radius: 8px;
-	font-size: 0.95rem;
-}
-
-.topnav a:hover {
-	background: var(--bg-card);
-	text-decoration: none;
-}
-
-.topnav a.active {
-	background: var(--accent-soft);
-	color: #fff;
-}
-
-.topnav .brand {
-	font-weight: 700;
-	margin-right: 0.5rem;
-}
-
-.topnav .spacer {
-	flex: 1;
-}
-
-/* Toggle geser ala Tokopay: ON = tampil, OFF = sembunyi, reversible. */
+/* Toggle geser ala Tokopay: ON = tampil, OFF = sembunyi, reversible.
+   ON memakai biru ala toggle ChatGPT (bukan hijau). */
 .toggle-row {
 	display: flex;
 	align-items: center;
@@ -364,7 +506,7 @@ tbody tr:hover {
 	position: absolute;
 	cursor: pointer;
 	inset: 0;
-	background: #30363d;
+	background: var(--border-strong);
 	border-radius: 999px;
 	transition: background 0.2s;
 }
@@ -382,7 +524,7 @@ tbody tr:hover {
 }
 
 .switch input:checked + .slider {
-	background: var(--green);
+	background: var(--link);
 }
 
 .switch input:checked + .slider::before {
@@ -406,9 +548,9 @@ tbody tr:hover {
 }
 
 pre.detail {
-	background: var(--bg-soft);
+	background: var(--surface-2);
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: var(--radius-sm);
 	padding: 0.75rem;
 	overflow-x: auto;
 	font-size: 0.85rem;
@@ -417,9 +559,9 @@ pre.detail {
 }
 
 .confirm-bar {
-	background: #3a2f10;
-	border: 1px solid var(--amber);
-	border-radius: 8px;
+	background: var(--gold-bg);
+	border: 1px solid var(--gold-border);
+	border-radius: var(--radius-sm);
 	padding: 0.75rem 1rem;
 	margin: 0.75rem 0;
 	text-align: center;
@@ -431,4 +573,22 @@ pre.detail {
 	justify-content: center;
 	gap: 0.5rem;
 	margin-top: 0.75rem;
+}
+
+::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+::-webkit-scrollbar-thumb {
+	background: var(--border-strong);
+	border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+@media (max-width: 640px) {
+	.container {
+		padding: 1rem 0.75rem 2.5rem;
+	}
 }

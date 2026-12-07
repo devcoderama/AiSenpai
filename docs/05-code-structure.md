@@ -450,6 +450,26 @@ OAuth Google + GitHub, Tokopay, admin + audit log, cookie upstream
 observe-only, chat masih muse2api). Sisa: web, Android, deploy VPS,
 Modul 10 Fase 2 (client native).
 
+14. ✅ Restyle dashboard admin ala ChatGPT (8 Des ~06:30 WIB, belum
+    di-push): shell sidebar 260px (collapse → rail 48px, HP → drawer +
+    backdrop), top bar tenang + tombol ganti tema, tema
+    Sistem/Terang/Gelap + bahasa ID/EN (kamus `src/lib/i18n/`,
+    pola sama seperti web client), halaman login kartu 440px
+    (Google/GitHub + divider ATAU + email/OTP, alur auth tidak
+    berubah), halaman Pengaturan admin (`/pengaturan`: Umum bahasa,
+    Tampilan 3 kartu pratinjau tema, Akun profil/role/pemakaian),
+    dashboard + kartu Aktivitas terbaru (5 audit log terakhir),
+    semua halaman list/detail (Pengguna, Pembayaran, Audit, Cookie)
+    tabel minimal + badge lembut + tombol pil hitam/putih.
+    Preferensi Rams tetap: tombol aksi satu baris rata tengah bisa
+    di-scroll, toggle ala Tokopay (ON biru = tampil), tabel pendek +
+    detail di halaman detail. LOGIKA/API TIDAK BERUBAH — murni
+    restyle. Verifikasi: `npm run check` 0 + `npm run build` lolos;
+    screenshot Playwright lokal (mock API + seed login) di 1920/1125/
+    390: login, dashboard, daftar pengguna, detail cookie —
+    overflowX=false, sidebar 260px desktop / drawer mobile, kartu
+    login 440px, tema + bahasa berfungsi.
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 - Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.

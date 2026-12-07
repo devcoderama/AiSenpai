@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { fetchPayments, formatRupiah, HttpError, type AdminPayment } from '$lib/api';
 	import { paymentCache } from '$lib/cache';
+	import { dict, t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 
 	const PAGE_SIZE = 20;
@@ -24,27 +25,36 @@
 			hasMore = res.payments.length === PAGE_SIZE;
 			paymentCache.set(res.payments);
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal memuat pembayaran.';
+			error = e instanceof HttpError ? e.message : t().payments.loadError;
 		} finally {
 			loading = false;
 		}
 	}
 </script>
 
-<h1>Pembayaran</h1>
-<p class="muted">Klik baris untuk membuka detail. VIP hanya aktif lewat webhook Tokopay terverifikasi.</p>
+<svelte:head>
+	<title>{$dict.payments.title} — AiSenpai {$dict.common.admin}</title>
+</svelte:head>
+
+<h1>{$dict.payments.title}</h1>
+<p class="muted">{$dict.payments.hint}</p>
 
 {#if loading}
-	<p class="muted">Memuat…</p>
+	<p class="muted">{$dict.common.loading}</p>
 {:else if error}
 	<div class="error">{error}</div>
-	<div class="actions"><button onclick={() => muat(offset)}>Coba lagi</button></div>
+	<div class="actions"><button onclick={() => muat(offset)}>{$dict.common.retry}</button></div>
 {:else}
 	<div class="card">
 		<div class="table-wrap">
 			<table>
 				<thead>
-					<tr><th>Email</th><th>Channel</th><th>Nominal</th><th>Status</th></tr>
+					<tr>
+						<th>{$dict.payments.colEmail}</th>
+						<th>{$dict.payments.colChannel}</th>
+						<th>{$dict.payments.colAmount}</th>
+						<th>{$dict.payments.colStatus}</th>
+					</tr>
 				</thead>
 				<tbody>
 					{#each payments as p}
@@ -56,14 +66,18 @@
 						</tr>
 					{/each}
 					{#if payments.length === 0}
-						<tr><td colspan="4" class="muted">Belum ada pembayaran.</td></tr>
+						<tr><td colspan="4" class="muted">{$dict.payments.empty}</td></tr>
 					{/if}
 				</tbody>
 			</table>
 		</div>
 		<div class="pager">
-			<button disabled={offset === 0} onclick={() => muat(offset - PAGE_SIZE)}>‹ Sebelumnya</button>
-			<button disabled={!hasMore} onclick={() => muat(offset + PAGE_SIZE)}>Berikutnya ›</button>
+			<button disabled={offset === 0} onclick={() => muat(offset - PAGE_SIZE)}
+				>{$dict.common.prev}</button
+			>
+			<button disabled={!hasMore} onclick={() => muat(offset + PAGE_SIZE)}
+				>{$dict.common.next}</button
+			>
 		</div>
 	</div>
 {/if}

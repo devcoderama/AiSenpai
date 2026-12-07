@@ -7,6 +7,7 @@
 		HttpError,
 		type UpstreamCookie
 	} from '$lib/api';
+	import { dict, fmtNum, t } from '$lib/i18n';
 	import Toggle from '$lib/Toggle.svelte';
 	import { onMount } from 'svelte';
 
@@ -30,7 +31,7 @@
 			const res = await fetchCookies();
 			cookies = res.cookies;
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal memuat cookie.';
+			error = e instanceof HttpError ? e.message : t().cookies.loadError;
 		} finally {
 			loading = false;
 		}
@@ -38,7 +39,7 @@
 
 	async function tambah() {
 		if (!label.trim() || !header.trim()) {
-			error = 'Isi label dan tempel string header Cookie utuh.';
+			error = t().cookies.fillBoth;
 			return;
 		}
 		saving = true;
@@ -50,99 +51,106 @@
 				cookie_header: header.trim(),
 				is_guest: isGuest
 			});
+			const d = t().cookies;
 			const test = res.test.ok
-				? `Uji sesi: HIDUP (vm_state=${res.test.vm_state ?? '—'}).`
-				: `Uji sesi: GAGAL — ${res.test.error ?? 'tidak diketahui'}. Cookie tetap tersimpan, cek statusnya.`;
-			notice = `Cookie "${res.cookie.label}" tersimpan. ${test}` +
-				(res.warnings.length > 0 ? ` Peringatan: ${res.warnings.join(' ')}` : '');
+				? d.testOk(res.test.vm_state ?? d.unknownVm)
+				: d.testFail(res.test.error ?? d.unknownError);
+			notice =
+				d.saved(res.cookie.label) +
+				' ' +
+				test +
+				(res.warnings.length > 0 ? d.warnings(res.warnings.join(' ')) : '');
 			label = '';
 			header = '';
 			isGuest = false;
 			await muat();
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal menambah cookie.';
+			error = e instanceof HttpError ? e.message : t().cookies.addError;
 		} finally {
 			saving = false;
 		}
 	}
 
 	function statusLabel(s: string): string {
+		const d = t().cookies;
 		switch (s) {
 			case 'active':
-				return 'Aktif';
+				return d.statusActive;
 			case 'dead':
-				return 'Mati';
+				return d.statusDead;
 			case 'rate_limited':
-				return 'Kuota habis';
+				return d.statusRateLimited;
 			case 'blocked':
-				return 'Diblokir';
+				return d.statusBlocked;
 			case 'disabled':
-				return 'Nonaktif';
+				return d.statusDisabled;
 			default:
 				return s;
 		}
 	}
 </script>
 
-<h1>Cookie Upstream</h1>
+<svelte:head>
+	<title>{$dict.cookies.title} — AiSenpai {$dict.common.admin}</title>
+</svelte:head>
+
+<h1>{$dict.cookies.title}</h1>
 <p class="muted">
-	Satu baris = satu akun muse.ai (satu header Cookie utuh, tersimpan terenkripsi).
-	Admin memakai semua cookie; VIP dikunci ke 5 cookie; free ke 1 cookie; tamu memakai
-	cookie yang belum dipakai siapa pun, atau cookie khusus tamu bila pool kosong.
-	Chat masih lewat muse2api (UPSTREAM_MODE=muse2api) — cookie di sini baru dipantau
-	health check tiap 15 menit sampai cutover native.
+	{$dict.cookies.intro}
 </p>
 
 <div class="card">
-	<h2 style="margin-top: 0;">Tambah cookie</h2>
+	<h2 style="margin-top: 0;">{$dict.cookies.addTitle}</h2>
 	<p class="muted">
-		Salin dari DevTools browser: buka muse.ai setelah login → F12 → Network →
-		klik request ke muse.ai → Headers → salin nilai <code>Cookie:</code> utuh
-		(mulai dari <code>hatch_sess=…</code>) lalu tempel di bawah. Nilai cookie
-		tidak pernah ditampilkan lagi setelah tersimpan — hanya nama-namanya.
+		{$dict.cookies.addHint}
 	</p>
-	<label for="label">Label</label>
-	<input id="label" type="text" placeholder="mis. Akun 1 — Gmail utama" bind:value={label} />
-	<label for="header" style="margin-top: 0.75rem;">Header Cookie utuh</label>
+	<label for="label">{$dict.cookies.labelLabel}</label>
+	<input
+		id="label"
+		type="text"
+		placeholder={$dict.cookies.labelPlaceholder}
+		bind:value={label}
+	/>
+	<label for="header" style="margin-top: 0.75rem;">{$dict.cookies.headerLabel}</label>
 	<textarea
 		id="header"
 		rows="4"
-		placeholder="hatch_sess=…; hatch_vml=…; hatch_gw=…"
+		placeholder={$dict.cookies.headerPlaceholder}
 		bind:value={header}
 	></textarea>
 	<Toggle
-		label="Cookie khusus tamu (is_guest) — tidak pernah masuk assignment VIP/free"
+		label={$dict.cookies.guestToggle}
 		checked={isGuest}
 		onchange={(v) => (isGuest = v)}
 	/>
 	<div class="actions" style="margin-top: 0.75rem;">
-		<button class="primary" disabled={saving} onclick={tambah}>
-			{saving ? 'Menyimpan…' : 'Simpan cookie'}
+		<button class="btn" disabled={saving} onclick={tambah}>
+			{saving ? $dict.cookies.savingBtn : $dict.cookies.saveBtn}
 		</button>
 	</div>
 </div>
 
 {#if notice}
-	<div class="card" style="border-color: var(--border);">{notice}</div>
+	<div class="card">{notice}</div>
 {/if}
 
 {#if loading}
-	<p class="muted">Memuat…</p>
+	<p class="muted">{$dict.common.loading}</p>
 {:else if error}
 	<div class="error">{error}</div>
-	<div class="actions"><button onclick={muat}>Coba lagi</button></div>
+	<div class="actions"><button onclick={muat}>{$dict.common.retry}</button></div>
 {:else}
 	<div class="card">
 		<div class="table-wrap">
 			<table>
 				<thead>
 					<tr>
-						<th>Label</th>
-						<th>Status</th>
-						<th>Cookie</th>
-						<th>Pakai</th>
-						<th>Kedaluwarsa (est.)</th>
-						<th>Cek terakhir</th>
+						<th>{$dict.cookies.colLabel}</th>
+						<th>{$dict.cookies.colStatus}</th>
+						<th>{$dict.cookies.colCookie}</th>
+						<th>{$dict.cookies.colUse}</th>
+						<th>{$dict.cookies.colExpiry}</th>
+						<th>{$dict.cookies.colLastCheck}</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -151,7 +159,7 @@
 							<td>
 								{c.label}
 								{#if c.is_guest}
-									<span class="badge badge-free">tamu</span>
+									<span class="badge badge-free">{$dict.cookies.guestBadge}</span>
 								{/if}
 								{#if c.last_error}
 									<br /><span class="muted" style="font-size: 0.8rem;">{c.last_error}</span>
@@ -161,19 +169,19 @@
 							<td class="muted" style="font-size: 0.85rem;">
 								{c.cookie_names.join(', ') || '—'}
 							</td>
-							<td>{c.use_count.toLocaleString('id-ID')}</td>
+							<td>{fmtNum(c.use_count)}</td>
 							<td>{formatDate(c.expires_at)}</td>
 							<td>{formatDate(c.last_checked_at)}</td>
 						</tr>
 					{/each}
 					{#if cookies.length === 0}
-						<tr><td colspan="6" class="muted">Belum ada cookie. Tambah dari form di atas.</td></tr>
+						<tr><td colspan="6" class="muted">{$dict.cookies.empty}</td></tr>
 					{/if}
 				</tbody>
 			</table>
 		</div>
 		<div class="actions">
-			<button onclick={muat}>Muat ulang</button>
+			<button onclick={muat}>{$dict.cookies.reload}</button>
 		</div>
 	</div>
 {/if}

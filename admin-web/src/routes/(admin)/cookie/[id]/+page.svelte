@@ -13,6 +13,7 @@
 		type AffectedUser,
 		type UpstreamCookie
 	} from '$lib/api';
+	import { dict, fmtNum, t } from '$lib/i18n';
 	import ConfirmBar from '$lib/ConfirmBar.svelte';
 	import Toggle from '$lib/Toggle.svelte';
 	import { onMount } from 'svelte';
@@ -49,24 +50,25 @@
 			editLabel = res.cookie.label;
 			editGuest = res.cookie.is_guest;
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal memuat cookie.';
+			error = e instanceof HttpError ? e.message : t().cookies.loadDetailError;
 		} finally {
 			loading = false;
 		}
 	}
 
 	function statusLabel(s: string): string {
+		const d = t().cookies;
 		switch (s) {
 			case 'active':
-				return 'Aktif';
+				return d.statusActive;
 			case 'dead':
-				return 'Mati';
+				return d.statusDead;
 			case 'rate_limited':
-				return 'Kuota habis';
+				return d.statusRateLimited;
 			case 'blocked':
-				return 'Diblokir';
+				return d.statusBlocked;
 			case 'disabled':
-				return 'Nonaktif';
+				return d.statusDisabled;
 			default:
 				return s;
 		}
@@ -78,12 +80,13 @@
 		notice = '';
 		try {
 			const res = await testCookie(id);
+			const d = t().cookies;
 			notice = res.ok
-				? `Uji sesi: HIDUP (vm_state=${res.vm_state ?? '—'}). Status sekarang: ${statusLabel(res.status_baru)}.`
-				: `Uji sesi: GAGAL — ${res.detail}. Status sekarang: ${statusLabel(res.status_baru)}.`;
+				? d.testOkDetail(res.vm_state ?? d.unknownVm, statusLabel(res.status_baru))
+				: d.testFailDetail(res.detail, statusLabel(res.status_baru));
 			await muat();
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal menguji sesi.';
+			error = e instanceof HttpError ? e.message : t().cookies.testError;
 		} finally {
 			busy = '';
 		}
@@ -95,12 +98,13 @@
 		notice = '';
 		try {
 			const res = await refreshCookie(id);
+			const d = t().cookies;
 			notice = res.ok
-				? `Refresh sesi: HIDUP (vm_state=${res.vm_state ?? '—'}). Status sekarang: ${statusLabel(res.status_baru)}.`
-				: `Refresh sesi: GAGAL — ${res.detail}. Status sekarang: ${statusLabel(res.status_baru)}.`;
+				? d.refreshOkDetail(res.vm_state ?? d.unknownVm, statusLabel(res.status_baru))
+				: d.refreshFailDetail(res.detail, statusLabel(res.status_baru));
 			await muat();
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal me-refresh sesi.';
+			error = e instanceof HttpError ? e.message : t().cookies.refreshError;
 		} finally {
 			busy = '';
 		}
@@ -117,9 +121,9 @@
 				is_guest: editGuest
 			});
 			cookie = res.cookie;
-			notice = 'Label / flag tamu tersimpan.';
+			notice = t().cookies.metaSaved;
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal menyimpan.';
+			error = e instanceof HttpError ? e.message : t().cookies.saveError;
 		} finally {
 			busy = '';
 		}
@@ -127,7 +131,7 @@
 
 	async function gantiHeader() {
 		if (!newHeader.trim()) {
-			error = 'Tempel dulu string header Cookie utuh yang baru.';
+			error = t().cookies.pasteFirst;
 			return;
 		}
 		busy = 'header';
@@ -135,15 +139,15 @@
 		notice = '';
 		try {
 			const res = await replaceCookieHeader(id, { cookie_header: newHeader.trim() });
-			cookie = res.cookie;
+			const d = t().cookies;
 			notice = res.test.ok
-				? `Header diganti — uji sesi: HIDUP (vm_state=${res.test.vm_state ?? '—'}).`
-				: `Header diganti — uji sesi: GAGAL — ${res.test.error ?? 'tidak diketahui'}.`;
+				? d.replaceOk(res.test.vm_state ?? d.unknownVm)
+				: d.replaceFail(res.test.error ?? d.unknownError);
 			newHeader = '';
 			showReplace = false;
 			await muat();
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal mengganti header.';
+			error = e instanceof HttpError ? e.message : t().cookies.replaceError;
 		} finally {
 			busy = '';
 		}
@@ -156,7 +160,7 @@
 			await deleteCookie(id);
 			goto('/cookie');
 		} catch (e) {
-			error = e instanceof HttpError ? e.message : 'Gagal menghapus cookie.';
+			error = e instanceof HttpError ? e.message : t().cookies.deleteError;
 			confirmDelete = false;
 		} finally {
 			busy = '';
@@ -165,16 +169,19 @@
 </script>
 
 {#if loading}
-	<p class="muted">Memuat…</p>
+	<p class="muted">{$dict.common.loading}</p>
 {:else if error && !cookie}
 	<div class="error">{error}</div>
-	<div class="actions"><button onclick={muat}>Coba lagi</button></div>
+	<div class="actions"><button onclick={muat}>{$dict.common.retry}</button></div>
 {:else if cookie}
+	<div class="actions" style="justify-content: flex-start;">
+		<a class="btn btn-ghost" href="/cookie">← {$dict.cookies.title}</a>
+	</div>
 	<h1>{cookie.label}</h1>
 	<p class="muted">
 		<span class="badge badge-{cookie.status}">{statusLabel(cookie.status)}</span>
 		{#if cookie.is_guest}
-			<span class="badge badge-free">cookie tamu</span>
+			<span class="badge badge-free">{$dict.cookies.guestBadge}</span>
 		{/if}
 	</p>
 
@@ -189,31 +196,34 @@
 		<div class="table-wrap">
 			<table>
 				<tbody>
-					<tr><th>Nama cookie</th><td>{cookie.cookie_names.join(', ') || '—'}</td></tr>
-					<tr><th>Pemakaian</th><td>{cookie.use_count.toLocaleString('id-ID')} request</td></tr>
-					<tr><th>Kedaluwarsa (estimasi)</th><td>{formatDate(cookie.expires_at)}</td></tr>
-					<tr><th>Cek terakhir</th><td>{formatDate(cookie.last_checked_at)}</td></tr>
-					<tr><th>Terakhir dipakai</th><td>{formatDate(cookie.last_used_at)}</td></tr>
+					<tr><th>{$dict.cookies.colNames}</th><td>{cookie.cookie_names.join(', ') || '—'}</td></tr>
 					<tr>
-						<th>Rotasi tercatat</th>
+						<th>{$dict.cookies.colUseCount}</th>
+						<td>{fmtNum(cookie.use_count)} {$dict.cookies.requestsSuffix}</td>
+					</tr>
+					<tr><th>{$dict.cookies.colExpiry2}</th><td>{formatDate(cookie.expires_at)}</td></tr>
+					<tr><th>{$dict.cookies.colLastCheck2}</th><td>{formatDate(cookie.last_checked_at)}</td></tr>
+					<tr><th>{$dict.cookies.colLastUsed}</th><td>{formatDate(cookie.last_used_at)}</td></tr>
+					<tr>
+						<th>{$dict.cookies.colRotation}</th>
 						<td>
 							{formatDate(cookie.rotation_noted_at)}
 							{#if cookie.rotation_noted_at}
-								<span class="muted"> — respons /api/session membawa Set-Cookie; ganti header dari DevTools bila sesi bermasalah.</span>
+								<span class="muted">{$dict.cookies.rotationNote}</span>
 							{/if}
 						</td>
 					</tr>
-					<tr><th>Error terakhir</th><td>{cookie.last_error ?? '—'}</td></tr>
-					<tr><th>Dibuat</th><td>{formatDate(cookie.created_at)}</td></tr>
+					<tr><th>{$dict.cookies.colLastError}</th><td>{cookie.last_error ?? '—'}</td></tr>
+					<tr><th>{$dict.cookies.colCreated}</th><td>{formatDate(cookie.created_at)}</td></tr>
 				</tbody>
 			</table>
 		</div>
 		<div class="actions">
-			<button disabled={busy !== ''} onclick={uji}>
-				{busy === 'test' ? 'Menguji…' : 'Uji sesi'}
+			<button class="btn" disabled={busy !== ''} onclick={uji}>
+				{busy === 'test' ? $dict.cookies.testing : $dict.cookies.testBtn}
 			</button>
 			<button disabled={busy !== ''} onclick={refresh}>
-				{busy === 'refresh' ? 'Me-refresh…' : 'Refresh sesi'}
+				{busy === 'refresh' ? $dict.cookies.refreshing : $dict.cookies.refreshBtn}
 			</button>
 			<button
 				disabled={busy !== ''}
@@ -222,47 +232,44 @@
 					confirmDelete = false;
 				}}
 			>
-				Ganti header
+				{$dict.cookies.replaceBtn}
 			</button>
 			<button
+				class="btn-danger"
 				disabled={busy !== ''}
 				onclick={() => {
 					confirmDelete = true;
 					showReplace = false;
 				}}
 			>
-				Hapus
+				{$dict.cookies.deleteBtn}
 			</button>
 		</div>
 	</div>
 
 	{#if showReplace}
 		<div class="card">
-			<h2 style="margin-top: 0;">Ganti header utuh</h2>
+			<h2 style="margin-top: 0;">{$dict.cookies.replaceTitle}</h2>
 			<p class="muted">
-				Tempel header Cookie segar dari DevTools (akun yang sama). Cookie yang sama
-				(id sama) hidup lagi — semua user yang di-assign ke cookie ini langsung bisa
-				chat lagi tanpa re-assign. Conversation yang sudah fallback ke slot lain tidak
-				kembali otomatis; conversation baru boleh pin ke cookie ini lagi bila
-				least-loaded.
+				{$dict.cookies.replaceHint}
 			</p>
-			<label for="new-header">Header Cookie utuh (baru)</label>
+			<label for="new-header">{$dict.cookies.newHeaderLabel}</label>
 			<textarea
 				id="new-header"
 				rows="4"
-				placeholder="hatch_sess=…; hatch_vml=…; hatch_gw=…"
+				placeholder={$dict.cookies.headerPlaceholder}
 				bind:value={newHeader}
 			></textarea>
 			<div class="actions" style="margin-top: 0.75rem;">
-				<button class="primary" disabled={busy !== ''} onclick={gantiHeader}>
-					{busy === 'header' ? 'Menyimpan…' : 'Simpan header baru'}
+				<button class="btn" disabled={busy !== ''} onclick={gantiHeader}>
+					{busy === 'header' ? $dict.common.saving : $dict.cookies.saveNewHeader}
 				</button>
 				<button
 					disabled={busy !== ''}
 					onclick={() => {
 						showReplace = false;
 						newHeader = '';
-					}}>Batal</button
+					}}>{$dict.common.cancel}</button
 				>
 			</div>
 		</div>
@@ -270,40 +277,43 @@
 
 	{#if confirmDelete}
 		<ConfirmBar
-			message="Hapus cookie ini? Bila masih ada assignment user, hapus akan ditolak (409) — lepas assignment dulu."
-			confirmLabel="Ya, hapus"
+			message={$dict.cookies.confirmDelete}
+			confirmLabel={$dict.cookies.confirmDeleteYes}
 			onconfirm={hapus}
 			oncancel={() => (confirmDelete = false)}
 		/>
 	{/if}
 
 	<div class="card">
-		<h2 style="margin-top: 0;">Label &amp; flag tamu</h2>
-		<label for="edit-label">Label</label>
+		<h2 style="margin-top: 0;">{$dict.cookies.metaTitle}</h2>
+		<label for="edit-label">{$dict.cookies.labelLabel}</label>
 		<input id="edit-label" type="text" bind:value={editLabel} />
 		<Toggle
-			label="Cookie khusus tamu (is_guest) — tidak pernah masuk assignment VIP/free"
+			label={$dict.cookies.guestToggle}
 			checked={editGuest}
 			onchange={(v) => (editGuest = v)}
 		/>
 		<div class="actions" style="margin-top: 0.75rem;">
-			<button class="primary" disabled={busy !== ''} onclick={simpanMeta}>
-				{busy === 'meta' ? 'Menyimpan…' : 'Simpan'}
+			<button class="btn" disabled={busy !== ''} onclick={simpanMeta}>
+				{busy === 'meta' ? $dict.common.saving : $dict.cookies.saveMeta}
 			</button>
 		</div>
 	</div>
 
 	<div class="card">
-		<h2 style="margin-top: 0;">User yang terdampak</h2>
+		<h2 style="margin-top: 0;">{$dict.cookies.affectedTitle}</h2>
 		<p class="muted">
-			User yang di-assign ke cookie ini. Bila cookie mati/habis, mereka fallback ke
-			slot berikutnya dalam set-nya; yang tampil di sini adalah yang pin-nya masih
-			di cookie ini.
+			{$dict.cookies.affectedHint}
 		</p>
 		<div class="table-wrap">
 			<table>
 				<thead>
-					<tr><th>Email</th><th>Role</th><th>Slot</th><th>Conversation pin</th></tr>
+					<tr>
+						<th>{$dict.cookies.colEmail}</th>
+						<th>{$dict.cookies.colRole}</th>
+						<th>{$dict.cookies.colSlot}</th>
+						<th>{$dict.cookies.colPinned}</th>
+					</tr>
 				</thead>
 				<tbody>
 					{#each affected as a}
@@ -315,7 +325,7 @@
 						</tr>
 					{/each}
 					{#if affected.length === 0}
-						<tr><td colspan="4" class="muted">Tidak ada user yang di-assign ke cookie ini.</td></tr>
+						<tr><td colspan="4" class="muted">{$dict.cookies.emptyAffected}</td></tr>
 					{/if}
 				</tbody>
 			</table>

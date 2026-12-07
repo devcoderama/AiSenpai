@@ -14,7 +14,7 @@
 <div class="confirm-bar">
 	<p>{message}</p>
 	<div class="actions">
-		<button class="primary" onclick={onconfirm}>{confirmLabel}</button>
-		<button onclick={oncancel}>Batal</button>
+		<button class="btn" onclick={onconfirm}>{confirmLabel}</button>
+		<button class="btn btn-ghost" onclick={oncancel}>Batal</button>
 	</div>
 </div>
