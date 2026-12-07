@@ -219,13 +219,11 @@ pub async fn chat_completions(
         prompt_estimate,
     ));
     if req.stream {
-        let resp = upstream::chat_completions_stream(
-            &state.config,
-            &model.upstream_model,
-            &upstream_messages,
-        )
-        .await
-        .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
+        let resp = state
+            .upstream
+            .chat_completions_stream(&model.upstream_model, &upstream_messages)
+            .await
+            .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
@@ -284,13 +282,11 @@ pub async fn chat_completions(
         });
         Ok(Sse::new(event_stream).into_response())
     } else {
-        let value = upstream::chat_completions_once(
-            &state.config,
-            &model.upstream_model,
-            &upstream_messages,
-        )
-        .await
-        .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
+        let value = state
+            .upstream
+            .chat_completions_once(&model.upstream_model, &upstream_messages)
+            .await
+            .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
         let content = value
             .get("choices")
             .and_then(|c| c.get(0))

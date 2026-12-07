@@ -16,6 +16,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::config::Config;
+use crate::services::upstream::UpstreamClient;
 
 pub mod admin;
 pub mod auth;
@@ -32,12 +33,17 @@ pub mod payments;
 pub struct AppState {
     pub pool: PgPool,
     pub config: Arc<Config>,
+    /// Client upstream yang dipakai chat (dipilih dari UPSTREAM_MODE
+    /// saat server start; default muse2api — Modul 10).
+    pub upstream: UpstreamClient,
 }
 
 pub fn router(pool: PgPool, config: Config) -> Router {
+    let upstream = UpstreamClient::from_config(&config);
     let state = AppState {
         pool,
         config: Arc::new(config),
+        upstream,
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -72,6 +78,14 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         )
         .route("/api/admin/users", get(admin::list_users))
         .route("/api/admin/users/{id}/role", post(admin::change_role))
+        // Modul 10: kelola cookie upstream (role admin saja).
+        .route("/api/admin/cookies", get(admin::list_cookies).post(admin::add_cookie))
+        .route("/api/admin/cookies/{id}", get(admin::get_cookie).patch(admin::patch_cookie).delete(admin::delete_cookie))
+        .route("/api/admin/cookies/{id}/header", post(admin::replace_cookie_header))
+        .route("/api/admin/cookies/{id}/test", post(admin::test_cookie))
+        .route("/api/admin/cookies/{id}/refresh", post(admin::refresh_cookie))
+        .route("/api/admin/users/{id}/cookies", get(admin::list_user_cookies).post(admin::add_user_cookie))
+        .route("/api/admin/users/{id}/cookies/{cookie_id}", axum::routing::delete(admin::remove_user_cookie))
         .route("/api/admin/payments", get(admin::list_payments))
         .route("/api/admin/usage", get(admin::usage))
         .route("/api/admin/audit-logs", get(admin::list_audit_logs))

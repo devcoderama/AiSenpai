@@ -47,6 +47,36 @@ pub struct SmtpConfig {
     pub use_tls: bool,
 }
 
+/// Mode upstream chat (Modul 10, desain §11).
+/// - `muse2api`: path lama — chat lewat service muse2api eksternal
+///   (default sampai cutover Fase 4).
+/// - `native`: client Rust langsung ke muse.ai lewat Chromium (CDP).
+///   Fase 1: native masih stub; mode ini menolak start bila
+///   COOKIE_ENC_KEY tidak ada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamMode {
+    Muse2Api,
+    Native,
+}
+
+impl UpstreamMode {
+    pub fn from_str(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "muse2api" => Ok(Self::Muse2Api),
+            "native" => Ok(Self::Native),
+            other => Err(format!(
+                "UPSTREAM_MODE tidak dikenal: {other} (yang dikenal: muse2api, native)"
+            )),
+        }
+    }
+}
+
+impl Default for UpstreamMode {
+    fn default() -> Self {
+        Self::Muse2Api
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
@@ -62,8 +92,26 @@ pub struct Config {
     /// Alamat upstream muse2api (server-side saja, jangan ke client).
     pub muse2api_base_url: String,
     /// Key admin upstream — JANGAN pernah ke client / log.
-    /// Wajib diisi sebelum chat dipakai (modul 3).
-    pub muse2api_key: String,
+    /// Wajib diisi bila UPSTREAM_MODE=muse2api (modul 3); di mode native
+    /// boleh kosong (service lama dimatikan setelah cutover, Fase 4).
+    pub muse2api_key: Option<String>,
+    // --- Modul 10: Native Upstream (§11) ---
+    pub upstream_mode: UpstreamMode,
+    /// Kunci enkripsi header cookie (AES-256-GCM, 32 byte, base64).
+    /// Wajib bila UPSTREAM_MODE=native; dipakai juga oleh endpoint admin
+    /// cookie + health check untuk mendekripsi header.
+    pub cookie_enc_key: Option<[u8; 32]>,
+    /// Jumlah maksimum request native yang berjalan bersamaan
+    /// (1 cookie = max 1 request; default 4, RAM VPS 6 GB).
+    /// Dipakai semaphore client native di Fase 2.
+    #[allow(dead_code)]
+    pub native_concurrency: usize,
+    /// URL probe sesi muse.ai (override hanya untuk tes; default
+    /// https://muse.ai/api/session).
+    pub muse_session_url: String,
+    /// URL wake VM (override hanya untuk tes; default
+    /// https://muse.ai/api/hatch/vm/wake).
+    pub muse_wake_url: String,
     /// Kredensial OAuth Google/GitHub (opsional — lihat OAuthConfig).
     pub oauth: OAuthConfig,
     /// Kredensial Tokopay (opsional — lihat TokopayConfig).
@@ -95,9 +143,39 @@ impl Config {
         })?;
         let muse2api_base_url = std::env::var("MUSE2API_BASE_URL")
             .unwrap_or_else(|_| "https://muse2api.app-premium.my.id".to_string());
-        let muse2api_key = std::env::var("MUSE2API_KEY").map_err(|_| {
-            "MUSE2API_KEY belum diisi — chat tidak bisa jalan tanpa key upstream".to_string()
-        })?;
+        // --- Modul 10: mode upstream + kunci enkripsi cookie ---
+        let upstream_mode = match std::env::var("UPSTREAM_MODE") {
+            Ok(v) => UpstreamMode::from_str(&v)?,
+            Err(_) => UpstreamMode::default(),
+        };
+        let cookie_enc_key = match std::env::var("COOKIE_ENC_KEY") {
+            Ok(v) if !v.trim().is_empty() => Some(crate::services::cookie_crypto::parse_key(&v)?),
+            _ => None,
+        };
+        if upstream_mode == UpstreamMode::Native && cookie_enc_key.is_none() {
+            return Err(
+                "UPSTREAM_MODE=native butuh COOKIE_ENC_KEY (base64 32 byte) — buat dengan: \
+                 openssl rand -base64 32, lalu isi di backend.env dan restart service"
+                    .to_string(),
+            );
+        }
+        let native_concurrency = std::env::var("NATIVE_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v >= 1)
+            .unwrap_or(4);
+        let muse_session_url = std::env::var("MUSE_SESSION_URL")
+            .unwrap_or_else(|_| "https://muse.ai/api/session".to_string());
+        let muse_wake_url = std::env::var("MUSE_WAKE_URL")
+            .unwrap_or_else(|_| "https://muse.ai/api/hatch/vm/wake".to_string());
+        let muse2api_key = std::env::var("MUSE2API_KEY").ok();
+        if upstream_mode == UpstreamMode::Muse2Api && muse2api_key.is_none() {
+            return Err(
+                "MUSE2API_KEY belum diisi — chat tidak bisa jalan tanpa key upstream \
+                 (atau set UPSTREAM_MODE=native bila sudah cutover)"
+                    .to_string(),
+            );
+        }
         let oauth = OAuthConfig {
             google: OAuthProviderConfig {
                 client_id: std::env::var("GOOGLE_CLIENT_ID").ok(),
@@ -155,6 +233,11 @@ impl Config {
             smtp,
             muse2api_base_url,
             muse2api_key,
+            upstream_mode,
+            cookie_enc_key,
+            native_concurrency,
+            muse_session_url,
+            muse_wake_url,
             oauth,
             tokopay,
         })

@@ -19,6 +19,9 @@ pub enum AppError {
     Forbidden(String),
     /// 404 — resource tidak ada.
     NotFound(String),
+    /// 409 — konflik state (mis. hapus cookie yang masih dirujuk
+    /// assignment, Modul 10).
+    Conflict(String),
     /// 429 — kuota token mingguan habis (login) atau jatah tamu habis.
     QuotaExceeded,
 }
@@ -41,6 +44,7 @@ impl IntoResponse for AppError {
             ),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "forbidden", msg),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
+            AppError::Conflict(msg) => (StatusCode::CONFLICT, "conflict", msg),
             AppError::QuotaExceeded => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "quota_exceeded",

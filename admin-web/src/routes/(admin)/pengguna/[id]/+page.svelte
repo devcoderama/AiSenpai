@@ -1,11 +1,17 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import {
+		addUserCookie,
 		changeUserRole,
+		fetchCookies,
+		fetchUserCookies,
 		fetchUsers,
 		formatDate,
 		HttpError,
-		type AdminUser
+		removeUserCookie,
+		type AdminUser,
+		type CookieAssignment,
+		type UpstreamCookie
 	} from '$lib/api';
 	import { userCache } from '$lib/cache';
 	import ConfirmBar from '$lib/ConfirmBar.svelte';
@@ -18,6 +24,16 @@
 	let pendingRole = $state<'admin' | 'vip' | 'free' | null>(null);
 	let saving = $state(false);
 
+	// Cookie upstream (Modul 10): set tetap per user — VIP 5 slot, free 1 slot.
+	let assignments = $state<CookieAssignment[]>([]);
+	let healthyCookies = $state<UpstreamCookie[]>([]);
+	let cookieError = $state('');
+	let cookieInfo = $state('');
+	let cookieSaving = $state(false);
+	let newCookieId = $state('');
+	let newSlot = $state(1);
+	let pendingRemove = $state<string | null>(null);
+
 	const id = $page.params.id ?? '';
 
 	onMount(async () => {
@@ -25,6 +41,7 @@
 		if (cached) {
 			user = cached;
 			loading = false;
+			await muatCookie();
 			return;
 		}
 		try {
@@ -37,7 +54,55 @@
 		} finally {
 			loading = false;
 		}
+		if (user) await muatCookie();
 	});
+
+	async function muatCookie() {
+		cookieError = '';
+		try {
+			const [res, all] = await Promise.all([fetchUserCookies(id), fetchCookies()]);
+			assignments = res.assignments;
+			healthyCookies = all.cookies.filter((c) => c.status === 'active' && !c.is_guest);
+			if (healthyCookies.length > 0 && !newCookieId) newCookieId = healthyCookies[0].id;
+		} catch (e) {
+			cookieError = e instanceof HttpError ? e.message : 'Gagal memuat assignment cookie.';
+		}
+	}
+
+	async function tambahAssignment() {
+		if (!newCookieId) {
+			cookieError = 'Tidak ada cookie sehat yang bisa di-assign.';
+			return;
+		}
+		cookieSaving = true;
+		cookieError = '';
+		cookieInfo = '';
+		try {
+			await addUserCookie(id, { cookie_id: newCookieId, slot: newSlot });
+			cookieInfo = `Assignment slot ${newSlot} ditambahkan.`;
+			await muatCookie();
+		} catch (e) {
+			cookieError = e instanceof HttpError ? e.message : 'Gagal menambah assignment.';
+		} finally {
+			cookieSaving = false;
+		}
+	}
+
+	async function lepasAssignment(cookieId: string) {
+		pendingRemove = null;
+		cookieSaving = true;
+		cookieError = '';
+		cookieInfo = '';
+		try {
+			await removeUserCookie(id, cookieId);
+			cookieInfo = 'Assignment dilepas.';
+			await muatCookie();
+		} catch (e) {
+			cookieError = e instanceof HttpError ? e.message : 'Gagal melepas assignment.';
+		} finally {
+			cookieSaving = false;
+		}
+	}
 
 	async function ubahRole() {
 		if (!user || !pendingRole) return;
@@ -121,5 +186,87 @@
 				>
 			</div>
 		{/if}
+	</div>
+
+	<div class="card">
+		<h2>Cookie upstream</h2>
+		<p class="muted">
+			Set tetap cookie user ini (Modul 10): VIP 5 slot, free 1 slot. Slot 1–5 adalah
+			urutan fallback bila token habis/sesi mati. Admin tidak punya assignment
+			(pakai semua cookie). Set tidak berubah otomatis — hanya admin yang mengubah
+			di sini, atau sistem saat first chat / top-up.
+		</p>
+		{#if cookieError}
+			<div class="error">{cookieError}</div>
+		{/if}
+		{#if cookieInfo}
+			<div class="success">{cookieInfo}</div>
+		{/if}
+		{#if pendingRemove}
+			<ConfirmBar
+				message="Lepas assignment cookie ini dari user?"
+				confirmLabel="Ya, lepas"
+				onconfirm={() => lepasAssignment(pendingRemove as string)}
+				oncancel={() => (pendingRemove = null)}
+			/>
+		{/if}
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Slot</th><th>Cookie</th><th>Status</th><th>Di-assign</th><th></th></tr>
+				</thead>
+				<tbody>
+					{#each assignments as a}
+						<tr>
+							<td>{a.slot}</td>
+							<td>
+								<a href="/cookie/{a.cookie_id}">{a.label}</a>
+								<br /><span class="muted" style="font-size: 0.8rem;">{a.cookie_names.join(', ')}</span>
+							</td>
+							<td><span class="badge badge-{a.status}">{a.status}</span></td>
+							<td>{formatDate(a.assigned_at)}</td>
+							<td>
+								<button
+									disabled={cookieSaving}
+									onclick={() => (pendingRemove = a.cookie_id)}>Lepas</button
+								>
+							</td>
+						</tr>
+					{/each}
+					{#if assignments.length === 0}
+						<tr><td colspan="5" class="muted">Belum ada assignment — dibuat otomatis saat user pertama kali chat.</td></tr>
+					{/if}
+				</tbody>
+			</table>
+		</div>
+		<div style="margin-top: 0.75rem;">
+			<label for="new-cookie">Tambah assignment manual</label>
+			<div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+				<select id="new-cookie" bind:value={newCookieId} style="flex: 1; min-width: 12rem;">
+					{#each healthyCookies as c}
+						<option value={c.id}>{c.label} ({c.cookie_names.join(', ')})</option>
+					{/each}
+					{#if healthyCookies.length === 0}
+						<option value="">— tidak ada cookie sehat —</option>
+					{/if}
+				</select>
+				<label for="new-slot" style="align-self: center;">Slot</label>
+				<input
+					id="new-slot"
+					type="number"
+					min="1"
+					max="5"
+					bind:value={newSlot}
+					style="width: 4.5rem;"
+				/>
+				<button
+					class="primary"
+					disabled={cookieSaving || healthyCookies.length === 0}
+					onclick={tambahAssignment}
+				>
+					{cookieSaving ? 'Menyimpan…' : 'Tambah'}
+				</button>
+			</div>
+		</div>
 	</div>
 {/if}

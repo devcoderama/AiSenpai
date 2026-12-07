@@ -2,6 +2,8 @@
 // Modul 1 baru butuh Model; struct lain (User, Conversation, ...) menyusul
 // di modul berikutnya — satu struct per tabel, namanya sama dengan tabel.
 
+pub mod cookies;
+
 use sqlx::PgPool;
 
 /// Satu baris dari tabel `models`.

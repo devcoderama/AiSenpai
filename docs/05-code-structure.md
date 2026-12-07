@@ -234,6 +234,12 @@ Catatan belajar Rust (buat Rams):
 DATABASE_URL=postgres://user:pass@localhost:5432/aisenpai
 MUSE2API_BASE_URL=https://muse2api.app-premium.my.id
 MUSE2API_KEY=<key admin upstream — JANGAN commit>
+# Modul 10 — Native Upstream (Fase 1): UPSTREAM_MODE=muse2api (default) |
+# native; COOKIE_ENC_KEY = base64 32 byte (openssl rand -base64 32),
+# wajib bila mode native; NATIVE_CONCURRENCY=4 (default).
+UPSTREAM_MODE=muse2api
+COOKIE_ENC_KEY=<base64 32 byte — JANGAN commit>
+NATIVE_CONCURRENCY=4
 JWT_SECRET=<acak panjang — JANGAN commit>
 OTP_PEPPER=<acak panjang — JANGAN commit>
 GOOGLE_CLIENT_ID= / GOOGLE_CLIENT_SECRET=
@@ -401,11 +407,48 @@ di `schema.sql`, tidak ada di log.
     chat.app-premium.my.id lolos, origin asing ditolak). **Agar
     fix ini hidup di VPS, Rams harus jalanin ulang one-liner
     install (rebuild + restart).**
+13. ✅ Modul 10 Fase 1 — Fondasi Native Upstream (8 Des ~06:00 WIB,
+    desain di `docs/06-native-upstream.md`): migrasi 0002
+    (`upstream_cookies` + `user_cookie_assignments` + kolom
+    `conversations.upstream_cookie_id`; 17 tabel total) digabung ke
+    `schema.sql` seperti pola 0001; enkripsi header cookie AES-256-GCM
+    (`services/cookie_crypto.rs` + parse/validasi
+    `services/cookie_header.rs`, 12 unit test baru); config
+    `UPSTREAM_MODE` (default `muse2api`) + `COOKIE_ENC_KEY` +
+    `NATIVE_CONCURRENCY=4` (mode native menolak start tanpa kunci;
+    mode muse2api tetap jalan); dispatch `UpstreamClient` enum di
+    `services/upstream.rs` (muse2api dipindah ke belakang trait tanpa
+    ubah perilaku; native = stub "belum diimplementasikan");
+    endpoint admin cookie (§7: tambah/list/detail/patch/ganti header/
+    hapus 409/test/refresh + assignment user, semua AdminUser +
+    audit log `cookie.*`); health check observe-only tiap 15 menit
+    (`GET /api/session` + wake bila perlu, tidak pernah menaikkan
+    `expires_at`); dashboard admin halaman `/cookie` + detail
+    (tambah header utuh, status + user terdampak, ganti header, uji/
+    refresh) + blok assignment di detail pengguna; installer
+    menghasilkan `COOKIE_ENC_KEY` saat fresh install dan menambahkannya
+    ke env lama saat update; CORS tambah PATCH. Chat TIDAK berubah:
+    default muse2api, dibuktikan live lawan upstream dummy
+    (404 dari dummy, bukan stub). Verifikasi: `cargo check` +
+    `cargo test` 14/14 lolos; smoke SQL 10/10 lolos di schema penuh
+    DAN jalur migrasi 0001→0002; tes API live 26/26 lolos (tambah/
+    test/ganti header/assignment/409/401/403/404); health check loop
+    terbukti (cookie dead dipaksa hidup lagi, cookie dead tetap mati);
+    mode native tanpa kunci menolak start; 0 nilai cookie di log
+    server + audit log; admin-web `npm run check` 0 + `npm run build`
+    lolos. Bug ketemu saat tes live: binding status enum butuh cast
+    `::cookie_status`, `u.role` butuh `::text` — sudah diperbaiki.
+    Yang BELUM (Fase 2): client native Chromium/CDP, alokasi set
+    tetap saat first chat, pin per-conversation, fallback berurutan
+    1→5, antrean per cookie, top-up. Fase 2 butuh 1 cookie akun tes
+    dari Rams (jangan diminta sekarang — hanya dicatat).
 
-BACKEND SELESAI (Modul 1-8): healthz, models, auth email-OTP,
-chat + limit + upstream, API key + /v1/chat/completions, OAuth
-Google + GitHub, Tokopay, admin + audit log. Sisa: web, Android,
-deploy VPS.
+BACKEND SELESAI (Modul 1-8 + Modul 10 Fase 1): healthz, models, auth
+email-OTP, chat + limit + upstream, API key + /v1/chat/completions,
+OAuth Google + GitHub, Tokopay, admin + audit log, cookie upstream
+(fondasi: migrasi + enkripsi + endpoint admin + health check
+observe-only, chat masih muse2api). Sisa: web, Android, deploy VPS,
+Modul 10 Fase 2 (client native).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

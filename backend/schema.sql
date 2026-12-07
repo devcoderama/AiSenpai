@@ -8,10 +8,12 @@
 --   psql "dbname=aisenpai" -v ON_ERROR_STOP=1 -f backend/schema.sql
 --
 -- Di produksi, file ini DIPECah menjadi migrasi bernomor di
--- backend/migrations/ (0001_init.sql = isi file ini). Jangan jalankan
--- schema.sql dua kali ke database yang sama — semua CREATE memakai
--- IF NOT EXISTS / ON CONFLICT DO NOTHING agar aman diulang, tapi
--- migrasi tetap sumber kebenaran untuk perubahan berikutnya.
+-- backend/migrations/ (0001_init.sql = isi file ini s.d. audit_logs;
+-- 0002_native_upstream.sql = bagian Modul 10 di akhir file ini).
+-- Jangan jalankan schema.sql dua kali ke database yang sama — semua
+-- CREATE memakai IF NOT EXISTS / ON CONFLICT DO NOTHING agar aman
+-- diulang, tapi migrasi tetap sumber kebenaran untuk perubahan
+-- berikutnya.
 --
 -- Keputusan desain yang dibekukan di sini (lihat docs/04-decisions.md):
 --   * Backend Rust (Axum + SQLx + PostgreSQL). Bukan Netlify Function:
@@ -447,6 +449,69 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created
   ON audit_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor
   ON audit_logs (actor_id, created_at DESC);
+
+-- ============================================================================
+-- Migrasi 0002 — Modul 10, Native Upstream (docs/06-native-upstream.md).
+-- Isi ini SAMA dengan backend/migrations/0002_native_upstream.sql.
+-- Cookie sesi muse.ai disimpan sebagai SATU HEADER UTUH terenkripsi
+-- AES-256-GCM; TIDAK ADA nilai cookie plainteks di tabel mana pun.
+-- ============================================================================
+
+DO $$ BEGIN
+  CREATE TYPE cookie_status AS ENUM (
+    'active',
+    'dead',
+    'rate_limited',
+    'blocked',
+    'disabled'
+  );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE IF NOT EXISTS upstream_cookies (
+  id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  label                   TEXT NOT NULL,
+  is_guest                BOOLEAN NOT NULL DEFAULT FALSE,
+  cookie_header_encrypted BYTEA NOT NULL,
+  cookie_header_nonce     BYTEA NOT NULL,
+  cookie_names            TEXT[] NOT NULL DEFAULT '{}',
+  status                  cookie_status NOT NULL DEFAULT 'active',
+  expires_at              TIMESTAMPTZ,
+  last_checked_at         TIMESTAMPTZ,
+  last_used_at            TIMESTAMPTZ,
+  use_count               BIGINT NOT NULL DEFAULT 0,
+  rotation_noted_at       TIMESTAMPTZ,
+  last_error              TEXT,
+  created_by              UUID REFERENCES users (id) ON DELETE SET NULL,
+  created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_upstream_cookies_status
+  ON upstream_cookies (status);
+CREATE INDEX IF NOT EXISTS idx_upstream_cookies_expires_at
+  ON upstream_cookies (expires_at);
+DROP TRIGGER IF EXISTS trg_upstream_cookies_updated_at ON upstream_cookies;
+CREATE TRIGGER trg_upstream_cookies_updated_at
+  BEFORE UPDATE ON upstream_cookies FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS user_cookie_assignments (
+  user_id    UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  cookie_id  UUID NOT NULL REFERENCES upstream_cookies (id) ON DELETE RESTRICT,
+  slot       INT NOT NULL,
+  assigned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  assigned_by UUID REFERENCES users (id) ON DELETE SET NULL,
+  PRIMARY KEY (user_id, cookie_id),
+  CONSTRAINT user_cookie_slot_unique UNIQUE (user_id, slot),
+  CONSTRAINT user_cookie_slot_range CHECK (slot >= 1 AND slot <= 5)
+);
+CREATE INDEX IF NOT EXISTS idx_user_cookie_assignments_cookie
+  ON user_cookie_assignments (cookie_id);
+
+ALTER TABLE conversations
+  ADD COLUMN IF NOT EXISTS upstream_cookie_id UUID
+  REFERENCES upstream_cookies (id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_upstream_cookie
+  ON conversations (upstream_cookie_id);
 
 -- ============================================================================
 -- CATATAN AKHIR — yang TIDAK ada di schema ini (sengaja):

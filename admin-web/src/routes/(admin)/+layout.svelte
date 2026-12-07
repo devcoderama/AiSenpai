@@ -68,6 +68,9 @@
 			>Pembayaran</a
 		>
 		<a href="/audit" class:active={$page.url.pathname.startsWith('/audit')}>Audit Log</a>
+		<a href="/cookie" class:active={$page.url.pathname.startsWith('/cookie')}
+			>Cookie Upstream</a
+		>
 		<span class="spacer"></span>
 		<span class="muted" style="align-self: center;">{myEmail}</span>
 		<a href="/masuk" onclick={(e) => { e.preventDefault(); keluar(); }}>Keluar</a>

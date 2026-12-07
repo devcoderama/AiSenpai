@@ -328,13 +328,11 @@ pub async fn chat(
                 .into_response(),
         )
     } else {
-        let value = upstream::chat_completions_once(
-            &state.config,
-            &model.upstream_model,
-            &upstream_messages,
-        )
-        .await
-        .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
+        let value = state
+            .upstream
+            .chat_completions_once(&model.upstream_model, &upstream_messages)
+            .await
+            .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
         let content = value
             .get("choices")
             .and_then(|c| c.get(0))
@@ -419,7 +417,9 @@ async fn stream_chat_response(
     upstream_model: &str,
     save_ctx: Arc<SaveContext>,
 ) -> AppResult<Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>> {
-    let resp = upstream::chat_completions_stream(&state.config, upstream_model, messages)
+    let resp = state
+        .upstream
+        .chat_completions_stream(upstream_model, messages)
         .await
         .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
     if !resp.status().is_success() {

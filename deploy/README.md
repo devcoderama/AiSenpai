@@ -39,7 +39,14 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
 
 1. Pasang PostgreSQL (bila belum ada) + buat role/database `aisenpai`.
 2. Buat env `/etc/aisenpai/backend.env` (mode 600) — `DBPASS`,
-   `JWT_SECRET`, `OTP_PEPPER` dibuat acak di VPS; sisanya placeholder.
+   `JWT_SECRET`, `OTP_PEPPER`, `COOKIE_ENC_KEY` dibuat acak di VPS;
+   sisanya placeholder. Instalasi lama yang di-update otomatis
+   mendapat `COOKIE_ENC_KEY` + `UPSTREAM_MODE=muse2api` +
+   `NATIVE_CONCURRENCY=4` bila belum ada (Modul 10).
+   `COOKIE_ENC_KEY` = kunci enkripsi header cookie upstream
+   (AES-256-GCM, base64 32 byte); tanpa kunci ini endpoint admin
+   cookie menolak dengan pesan jelas, tapi server tetap jalan
+   (chat lewat muse2api tidak butuh kunci ini).
 3. Pasang Rust (rustup, profil minimal) bila belum ada, plus
    dependensi build `pkg-config`, `libssl-dev`, `build-essential`
    (wajib — tanpa ini build gagal di `openssl-sys`).

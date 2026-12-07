@@ -236,6 +236,120 @@ export async function fetchMyUsage(): Promise<MyUsage> {
 	return apiAuth('/api/usage');
 }
 
+// ---- Cookie upstream (Modul 10) ----
+// PERINGATAN: nilai header cookie TIDAK PERNAH lewat API ini —
+// respons hanya berisi metadata (label, nama cookie, status).
+
+export interface UpstreamCookie {
+	id: string;
+	label: string;
+	is_guest: boolean;
+	cookie_names: string[];
+	status: 'active' | 'dead' | 'rate_limited' | 'blocked' | 'disabled';
+	expires_at: string | null;
+	last_checked_at: string | null;
+	last_used_at: string | null;
+	use_count: number;
+	rotation_noted_at: string | null;
+	last_error: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface CookieAssignment {
+	cookie_id: string;
+	label: string;
+	is_guest: boolean;
+	cookie_names: string[];
+	status: string;
+	slot: number;
+	assigned_at: string;
+}
+
+export interface AffectedUser {
+	user_id: string;
+	email: string;
+	role: string;
+	slot: number;
+	assigned_at: string;
+	pinned_conversations: number;
+}
+
+export interface CookieTestResult {
+	ok: boolean;
+	vm_state: string | null;
+	error: string | null;
+}
+
+export async function fetchCookies(): Promise<{ cookies: UpstreamCookie[] }> {
+	return apiAuth('/api/admin/cookies');
+}
+
+export async function addCookie(body: {
+	label: string;
+	cookie_header?: string;
+	cookies_json?: { name: string; value: string }[];
+	is_guest?: boolean;
+}): Promise<{ cookie: UpstreamCookie; test: CookieTestResult; warnings: string[] }> {
+	return apiAuth('/api/admin/cookies', { method: 'POST', body });
+}
+
+export async function fetchCookie(
+	id: string
+): Promise<{ cookie: UpstreamCookie; affected_users: AffectedUser[] }> {
+	return apiAuth(`/api/admin/cookies/${id}`);
+}
+
+export async function patchCookie(
+	id: string,
+	body: { label?: string; is_guest?: boolean }
+): Promise<{ cookie: UpstreamCookie }> {
+	return apiAuth(`/api/admin/cookies/${id}`, { method: 'PATCH', body });
+}
+
+export async function deleteCookie(id: string): Promise<{ deleted: boolean }> {
+	return apiAuth(`/api/admin/cookies/${id}`, { method: 'DELETE' });
+}
+
+export async function replaceCookieHeader(
+	id: string,
+	body: { cookie_header?: string; cookies_json?: { name: string; value: string }[] }
+): Promise<{ cookie: UpstreamCookie; test: CookieTestResult; warnings: string[] }> {
+	return apiAuth(`/api/admin/cookies/${id}/header`, { method: 'POST', body });
+}
+
+export async function testCookie(
+	id: string
+): Promise<{ ok: boolean; vm_state: string | null; status_baru: string; detail: string }> {
+	return apiAuth(`/api/admin/cookies/${id}/test`, { method: 'POST', body: {} });
+}
+
+export async function refreshCookie(
+	id: string
+): Promise<{ ok: boolean; vm_state: string | null; status_baru: string; detail: string }> {
+	return apiAuth(`/api/admin/cookies/${id}/refresh`, { method: 'POST', body: {} });
+}
+
+export async function fetchUserCookies(
+	id: string
+): Promise<{ user_id: string; email: string; role: string; assignments: CookieAssignment[] }> {
+	return apiAuth(`/api/admin/users/${id}/cookies`);
+}
+
+export async function addUserCookie(
+	id: string,
+	body: { cookie_id: string; slot: number }
+): Promise<{ user_id: string; email: string; cookie_id: string; slot: number }> {
+	return apiAuth(`/api/admin/users/${id}/cookies`, { method: 'POST', body });
+}
+
+export async function removeUserCookie(
+	id: string,
+	cookieId: string
+): Promise<{ removed: boolean }> {
+	return apiAuth(`/api/admin/users/${id}/cookies/${cookieId}`, { method: 'DELETE' });
+}
+
 export function formatRupiah(n: number): string {
 	return 'Rp' + n.toLocaleString('id-ID');
 }

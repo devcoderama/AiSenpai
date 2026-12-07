@@ -243,6 +243,29 @@ tbody tr:hover {
 	color: #ffb3b3;
 }
 
+/* Status cookie upstream (Modul 10). */
+.badge-active {
+	background: #122b18;
+	color: #9be8a9;
+}
+
+.badge-dead,
+.badge-blocked {
+	background: #3d1a1a;
+	color: #ffb3b3;
+}
+
+.badge-rate_limited {
+	background: #3a2f10;
+	color: #ffd479;
+}
+
+.badge-disabled {
+	background: var(--bg-soft);
+	color: var(--muted);
+	border: 1px solid var(--border);
+}
+
 /* Kartu ringkasan. */
 .stats {
 	display: grid;

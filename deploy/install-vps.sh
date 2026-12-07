@@ -97,6 +97,8 @@ if [ ! -f "$ENV_FILE" ]; then
   DBPASS="$(openssl rand -hex 24)"
   JWTSECRET="$(openssl rand -hex 32)"
   OTPPEPPER="$(openssl rand -hex 32)"
+  # Modul 10: kunci enkripsi header cookie (AES-256-GCM, 32 byte base64).
+  COOKIEENCKEY="$(openssl rand -base64 32)"
   sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL
 do \$\$ begin
   if not exists (select from pg_roles where rolname = 'aisenpai') then
@@ -116,6 +118,9 @@ APP_BASE_URL=$APP_BASE_URL
 API_BASE_URL=https://$DOMAIN_API
 MUSE2API_BASE_URL=https://muse2api.app-premium.my.id
 MUSE2API_KEY=
+UPSTREAM_MODE=muse2api
+COOKIE_ENC_KEY=$COOKIEENCKEY
+NATIVE_CONCURRENCY=4
 JWT_SECRET=$JWTSECRET
 OTP_PEPPER=$OTPPEPPER
 GOOGLE_CLIENT_ID=
@@ -134,6 +139,21 @@ EOF
   say "Database + env dibuat (rahasia hanya tersimpan di $ENV_FILE)."
 else
   say "Env sudah ada — database & rahasia lama dipertahankan."
+fi
+# Modul 10: instalasi lama belum punya COOKIE_ENC_KEY / UPSTREAM_MODE —
+# tambahkan sekali tanpa mengubah nilai lain. Bila barisnya ada tapi
+# kosong, baris baru ditambahkan di akhir (saat di-source, nilai
+# terakhir yang menang). Kunci ini dipakai endpoint admin cookie +
+# health check; tanpa kunci, endpoint cookie menolak dengan pesan jelas.
+if ! grep -qs '^COOKIE_ENC_KEY=..' "$ENV_FILE"; then
+  echo "COOKIE_ENC_KEY=$(openssl rand -base64 32)" >> "$ENV_FILE"
+  say "COOKIE_ENC_KEY ditambahkan ke $ENV_FILE (Modul 10)."
+fi
+if ! grep -qs '^UPSTREAM_MODE=' "$ENV_FILE"; then
+  echo "UPSTREAM_MODE=muse2api" >> "$ENV_FILE"
+fi
+if ! grep -qs '^NATIVE_CONCURRENCY=' "$ENV_FILE"; then
+  echo "NATIVE_CONCURRENCY=4" >> "$ENV_FILE"
 fi
 
 # --- 4. Rust toolchain --------------------------------------------------
@@ -184,7 +204,7 @@ chown -R aisenpai:aisenpai "$APP_DIR"
 say "Menerapkan skema database…"
 set -a; . "$ENV_FILE"; set +a
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SRC_DIR/backend/schema.sql"
-say "Skema OK (15 tabel + seed muse-spark & paket VIP)."
+say "Skema OK (17 tabel + seed muse-spark & paket VIP)."
 
 # --- 7. systemd -----------------------------------------------------------
 cp "$SRC_DIR/deploy/systemd/aisenpai-api.service" /etc/systemd/system/

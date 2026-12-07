@@ -27,6 +27,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::create_pool(&cfg.database_url).await?;
     tracing::info!("terhubung ke Postgres");
 
+    // Modul 10: health check cookie upstream (observe-only, tiap 15 menit).
+    // Hanya jalan bila COOKIE_ENC_KEY ada — tanpa kunci, endpoint cookie
+    // menolak dengan pesan jelas dan tidak ada yang diprobe.
+    if cfg.cookie_enc_key.is_some() {
+        let hp = pool.clone();
+        let hc = std::sync::Arc::new(cfg.clone());
+        tokio::spawn(async move {
+            crate::services::native::health::health_check_loop(hp, hc).await;
+        });
+        tracing::info!("health check cookie upstream aktif (tiap 15 menit)");
+    } else {
+        tracing::info!("health check cookie nonaktif (COOKIE_ENC_KEY belum diisi)");
+    }
+
     // CORS untuk dua hosting web (keputusan Rams 8 Des 01:42 WIB):
     // web client (chat.app-premium.my.id) + dashboard admin
     // (admin.app-premium.my.id) — keduanya SvelteKit di Vercel
@@ -61,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,
+            axum::http::Method::PATCH,
             axum::http::Method::DELETE,
             axum::http::Method::OPTIONS,
         ])
