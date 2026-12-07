@@ -2,6 +2,7 @@
 // Modul 1: /healthz + GET /api/models + GET /v1/models.
 // Modul 2: POST /api/auth/* (email OTP, refresh, logout, migrate-guest).
 // Modul 5: /api/keys (buat/daftar/cabut API key) + POST /v1/chat/completions.
+// Modul 7: /api/payments/* (Tokopay) + webhook.
 // Route lain (chat/keys/payments/admin) masih kerangka TODO.
 
 use std::sync::Arc;
@@ -53,6 +54,13 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/keys", post(keys::create_key).get(keys::list_keys))
         .route("/api/keys/{id}", axum::routing::delete(keys::revoke_key))
         .route("/v1/chat/completions", post(openai::chat_completions))
+        .route("/api/payments/create", post(payments::create_payment))
+        .route("/api/payments/{id}", get(payments::get_payment))
+        .route("/api/payments/{id}/check", post(payments::check_payment))
+        .route(
+            "/api/payments/webhook/tokopay",
+            post(payments::tokopay_webhook),
+        )
         .route("/api/chat", post(chat::chat))
         .route("/api/conversations", get(chat::list_conversations))
         .route(

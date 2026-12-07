@@ -24,6 +24,17 @@ pub struct OAuthConfig {
     pub github: OAuthProviderConfig,
 }
 
+/// Konfigurasi Tokopay (Modul 7).
+/// `merchant_id`/`secret` OPSIONAL: bila kosong, endpoint pembayaran
+/// menjawab "belum dikonfigurasi" — server tetap jalan. API URL bisa
+/// ditimpa lewat env (dipakai tes dengan Tokopay dummy lokal).
+#[derive(Debug, Clone)]
+pub struct TokopayConfig {
+    pub merchant_id: Option<String>,
+    pub secret: Option<String>,
+    pub api_url: String,
+}
+
 /// Konfigurasi SMTP untuk kirim OTP.
 /// Gmail: host smtp.gmail.com, port 587, STARTTLS, user + App Password.
 /// Dummy lokal (tes): host 127.0.0.1, port 1025, use_tls=false, tanpa user/pass.
@@ -55,6 +66,8 @@ pub struct Config {
     pub muse2api_key: String,
     /// Kredensial OAuth Google/GitHub (opsional — lihat OAuthConfig).
     pub oauth: OAuthConfig,
+    /// Kredensial Tokopay (opsional — lihat TokopayConfig).
+    pub tokopay: TokopayConfig,
 }
 
 impl Config {
@@ -113,6 +126,12 @@ impl Config {
                 ),
             },
         };
+        let tokopay = TokopayConfig {
+            merchant_id: std::env::var("TOKOPAY_MERCHANT_ID").ok(),
+            secret: std::env::var("TOKOPAY_SECRET_KEY").ok(),
+            api_url: std::env::var("TOKOPAY_API_URL")
+                .unwrap_or_else(|_| "https://api.tokopay.id".to_string()),
+        };
         let smtp = SmtpConfig {
             host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "smtp.gmail.com".to_string()),
             port: std::env::var("SMTP_PORT")
@@ -137,6 +156,7 @@ impl Config {
             muse2api_base_url,
             muse2api_key,
             oauth,
+            tokopay,
         })
     }
 }

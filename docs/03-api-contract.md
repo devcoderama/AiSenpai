@@ -122,6 +122,10 @@ Sama seperti §3 (format OpenAI: `{"object":"list","data":[...]}`).
 
 ## 6. Pembayaran (Tokopay) — `/api/payments/*` (login)
 
+> ✅ TERIMPLEMENTASI (Modul 7, 8 Des 01:37 WIB, dites live end-to-end
+> lawan Tokopay dummy). Tokopay ASLI belum dites — butuh merchant ID
+> + secret di env VPS.
+
 ### `POST /api/payments/create`
 Request: `{"plan":"vip","channel":"QRIS"}` — harga diambil server
 dari tabel `plans`. Response:

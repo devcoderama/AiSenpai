@@ -261,10 +261,23 @@ di `schema.sql`, tidak ada di log.
    Chat tamu sudah jalan di Modul 3; Modul 5 menambah API key +
    `/v1/chat/completions`.
 6. ✅ Google/GitHub OAuth (Modul 6, selesai 01:30).
-7. Tokopay (create + webhook + cek) — BERIKUTNYA.
-   PALING AKHIR, setelah harga VIP final diputuskan Rams. Jangan
-   aktifkan pembayaran sebelum dites end-to-end dengan nominal kecil.
-8. Admin endpoints + audit log.
+7. ✅ Tokopay (Modul 7, selesai 01:37).
+   Dites live lawan Tokopay DUMMY (GET /v1/order + /v1/check-order,
+   kontrak DIVERIFIKASI dari SubSenpai yang sudah jalan — POST JSON
+   "Order Advanced" di docs TIDAK dipakai karena selalu balas
+   "JSON not valid" untuk merchant ini). Harga dari plans (VIP
+   Rp25.000/30 hari; client kirim amount sendiri diabaikan),
+   channel divalidasi dari daftar docs. Cek pembayaran (gateway
+   Unpaid -> pending; Success -> paid + role vip + subscription
+   30 hari) jalan; webhook signature md5 diverifikasi waktu-konstan
+   (salah -> 403 {"status":false}); webhook Success mengaktifkan
+   + MEMPERPANJANG subscription (30 hari lagi, tetap 1 baris);
+   webhook yang sama dikirim ulang TIDAK memperpanjang lagi
+   (idempotensi via webhook_events + FOR UPDATE di billing).
+   Tanpa kredensial di env -> 500 "belum dikonfigurasi". Tokopay
+   ASLI belum dites — butuh merchant ID + secret Rams di env VPS
+   (jangan pernah paste di chat).
+8. Admin endpoints + audit log — BERIKUTNYA.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

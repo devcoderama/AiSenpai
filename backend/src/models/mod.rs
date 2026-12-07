@@ -561,3 +561,164 @@ pub async fn touch_api_key(pool: &PgPool, key_id: Uuid) -> Result<(), sqlx::Erro
         .await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Modul 7: Payments, plans (harga), webhook events.
+// Harga SELALU dari tabel plans — client hanya memilih plan_slug +
+// channel, tidak pernah mengirim nominal.
+// ---------------------------------------------------------------------------
+
+/// Harga + durasi satu paket (dari tabel plans).
+#[derive(Debug, sqlx::FromRow)]
+pub struct PlanPrice {
+    pub price_idr: i64,
+    pub duration_days: i32,
+    pub is_active: bool,
+}
+
+pub async fn get_plan_price(pool: &PgPool, slug: &str) -> Result<Option<PlanPrice>, sqlx::Error> {
+    sqlx::query_as::<_, PlanPrice>(
+        "SELECT price_idr, duration_days, is_active FROM plans WHERE slug = $1",
+    )
+    .bind(slug)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Satu baris payments.
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct Payment {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub reference: String,
+    pub tokopay_trx_id: Option<String>,
+    pub channel: String,
+    pub amount_idr: i64,
+    pub plan_slug: String,
+    pub duration_days: i32,
+    pub status: String,
+    pub checkout_url: Option<String>,
+    pub qr_url: Option<String>,
+    pub va_number: Option<String>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub paid_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Buat payment baru (status pending). `id` dibuat di Rust supaya
+/// reference (id tanpa tanda hubung, dipakai reff_id Tokopay) sudah
+/// diketahui sebelum insert.
+pub async fn create_payment(
+    pool: &PgPool,
+    id: Uuid,
+    user_id: Uuid,
+    reference: &str,
+    channel: &str,
+    amount_idr: i64,
+    plan_slug: &str,
+    duration_days: i32,
+) -> Result<Payment, sqlx::Error> {
+    sqlx::query_as::<_, Payment>(
+        "INSERT INTO payments (id, user_id, reference, channel, amount_idr, plan_slug, duration_days) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         RETURNING id, user_id, reference, tokopay_trx_id, channel, amount_idr, \
+         plan_slug, duration_days, status::text AS status, checkout_url, qr_url, \
+         va_number, expires_at, paid_at, created_at",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(reference)
+    .bind(channel)
+    .bind(amount_idr)
+    .bind(plan_slug)
+    .bind(duration_days)
+    .fetch_one(pool)
+    .await
+}
+
+/// Cari payment milik user (owner-only). `status::text` — enum Postgres
+/// tidak bisa di-decode sqlx ke String (pola yang sama seperti model).
+pub async fn find_payment_for_user(
+    pool: &PgPool,
+    payment_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<Payment>, sqlx::Error> {
+    sqlx::query_as::<_, Payment>(
+        "SELECT id, user_id, reference, tokopay_trx_id, channel, amount_idr, \
+         plan_slug, duration_days, status::text AS status, checkout_url, qr_url, \
+         va_number, expires_at, paid_at, created_at \
+         FROM payments WHERE id = $1 AND user_id = $2",
+    )
+    .bind(payment_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Cari payment berdasarkan reference (reff_id webhook -> UUID).
+pub async fn find_payment_by_reference(
+    pool: &PgPool,
+    reference: &str,
+) -> Result<Option<Payment>, sqlx::Error> {
+    sqlx::query_as::<_, Payment>(
+        "SELECT id, user_id, reference, tokopay_trx_id, channel, amount_idr, \
+         plan_slug, duration_days, status::text AS status, checkout_url, qr_url, \
+         va_number, expires_at, paid_at, created_at \
+         FROM payments WHERE reference = $1",
+    )
+    .bind(reference)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Simpan hasil buat order Tokopay ke payment.
+pub async fn update_payment_order(
+    pool: &PgPool,
+    payment_id: Uuid,
+    trx_id: &str,
+    checkout_url: &str,
+    qr_url: &str,
+    va_number: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE payments SET tokopay_trx_id = $2, checkout_url = NULLIF($3, ''), \
+         qr_url = NULLIF($4, ''), va_number = NULLIF($5, ''), updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(payment_id)
+    .bind(trx_id)
+    .bind(checkout_url)
+    .bind(qr_url)
+    .bind(va_number)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn mark_payment_failed(pool: &PgPool, payment_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'")
+        .bind(payment_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Catat webhook yang sudah diverifikasi (idempotensi + audit).
+/// Mengembalikan true bila event BARU (belum pernah dicatat).
+pub async fn record_webhook_event(
+    pool: &PgPool,
+    event_id: &str,
+    payment_id: Option<Uuid>,
+    payload: &serde_json::Value,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO webhook_events (event_id, payment_id, payload) \
+         VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(event_id)
+    .bind(payment_id)
+    .bind(payload)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
