@@ -1,13 +1,28 @@
 # Deploy AiSenpai
 
-## 1. Backend (VPS, Rust + PostgreSQL + nginx)
+## 0. Satu perintah (backend VPS)
 
-Satu script idempoten (pola `deploy/install-vps.sh` SubSenpai):
+Jalankan ini di VPS, sekali jalan langsung jadi:
 
 ```bash
-# Di VPS, sebagai root/sudo. Repo AiSenpai Private — VPS harus sudah
-# punya akses GitHub (mis. `gh auth login`).
-sudo bash deploy/install-vps.sh
+sudo git clone --depth 50 https://github.com/devcoderama/AiSenpai.git /opt/aisenpai/src 2>/dev/null; if [ -f /opt/aisenpai/src/deploy/install-vps.sh ]; then sudo bash /opt/aisenpai/src/deploy/install-vps.sh; else echo "GAGAL clone repo AiSenpai — cek akses GitHub di VPS ini (mis. gh auth login), lalu jalankan ulang perintah ini."; fi
+```
+
+Repo AiSenpai Private, jadi script diambil lewat `git clone` (bukan
+`curl`). VPS harus sudah punya akses GitHub — sama seperti waktu
+deploy SubSenpai. Clone yang gagal karena folder sudah ada itu normal:
+script yang lanjut memperbarui repo + memasang semuanya. Setelah itu
+masih ada 4 langkah manual di §1 (isi kredensial, restart, promosi
+admin, DNS) — itu tidak bisa diotomatiskan karena butuh secret Rams.
+
+## 1. Backend (VPS, Rust + PostgreSQL + nginx)
+
+Satu script idempoten (pola `deploy/install-vps.sh` SubSenpai).
+Perintahnya sama dengan §0 di atas; cara lama (bila repo sudah
+ter-clone di VPS):
+
+```bash
+sudo bash /opt/aisenpai/src/deploy/install-vps.sh
 ```
 
 Yang dilakukan script (aman diulang untuk update ke versi terbaru):

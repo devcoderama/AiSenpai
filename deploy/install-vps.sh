@@ -10,9 +10,14 @@
 #   - Rahasia HANYA di /etc/aisenpai/backend.env (mode 600), dibuat di VPS
 # Idempoten: aman dijalankan ulang untuk memperbarui ke versi terbaru.
 #
-# Pakai (di VPS, sebagai root/sudo):
-#   sudo bash install-vps.sh
-#   sudo DOMAIN_API=aisenpai2api.app-premium.my.id bash install-vps.sh
+# Pakai — SATU PERINTAH (di VPS, sebagai root/sudo; repo Private, jadi
+# script diambil lewat git clone, bukan curl):
+#   sudo git clone --depth 50 https://github.com/devcoderama/AiSenpai.git /opt/aisenpai/src 2>/dev/null; if [ -f /opt/aisenpai/src/deploy/install-vps.sh ]; then sudo bash /opt/aisenpai/src/deploy/install-vps.sh; else echo "GAGAL clone repo AiSenpai — cek akses GitHub di VPS ini (mis. gh auth login), lalu jalankan ulang perintah ini."; fi
+# (clone gagal karena folder sudah ada itu normal — script yang lanjut
+#  memperbarui repo + memasang semuanya.)
+# Variasi domain lain:
+#   sudo bash /opt/aisenpai/src/deploy/install-vps.sh
+#   sudo DOMAIN_API=aisenpai2api.app-premium.my.id bash /opt/aisenpai/src/deploy/install-vps.sh
 #
 # Sesudah jalan: isi kredensial di /etc/aisenpai/backend.env
 # (MUSE2API_KEY, OAuth Google/GitHub, Tokopay, SMTP Gmail) lalu
