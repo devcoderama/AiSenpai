@@ -20,6 +20,16 @@
 > GET sesudahnya 404. Bug yang ketemu: prefix "data:" ganda di SSE
 > (Event::data nambah prefix sendiri) — sudah diperbaiki + retest.
 > Upstream ASLI belum dites (butuh key + server muse2api hidup).
+> Modul 5 (API key + /v1/chat/completions) SELESAI 8 Des 01:23 WIB,
+> dites live end-to-end lawan upstream DUMMY: POST /api/keys (JWT)
+> mengembalikan key `sk-aisenpai-...` 44 karakter SEKALI, GET
+> /api/keys hanya menampilkan prefix, DB hanya menyimpan prefix
+> 12 char + hash SHA-256. POST /v1/chat/completions stream=false
+> dan stream=true jalan dengan API key (usage estimasi tercatat,
+> last_used_at terisi), JWT di /v1 ditolak 401, key salah 401,
+> pesan 5000 karakter 400, kuota habis 429, DELETE /api/keys/:id
+> mencabut (is_active=false) dan key yang dicabut ditolak 401.
+> /v1/* stateless (tanpa conversation), limit mengikuti role pemilik.
 > Disetujui Rams 8 Des 00:21 WIB (Rust, role + limit, Tokopay, auth
 > Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key OpenAI-compatible).
 > Modul 1 (`/healthz` + `GET /v1/models` + `GET /api/models`) SUDAH
@@ -232,10 +242,10 @@ di `schema.sql`, tidak ada di log.
 2. ✅ `models` + `GET /v1/models` (Modul 1, selesai 00:44).
 3. ✅ Auth email-OTP (Modul 2, selesai 00:53 — dites end-to-end).
 4. ✅ Chat login + limit mingguan + upstream SSE (Modul 3, selesai 01:18).
-5. Tamu + API key (`/v1/chat/completions`) — BERIKUTNYA.
-   Catatan: chat tamu SUDAH jalan di Modul 3 (jatah 5/30 mnt);
-   yang tersisa di modul ini adalah API key + `/v1/chat/completions`.
-6. Google/GitHub OAuth.
+5. ✅ Tamu + API key (`/v1/chat/completions`) (Modul 5, selesai 01:23).
+   Chat tamu sudah jalan di Modul 3; Modul 5 menambah API key +
+   `/v1/chat/completions`.
+6. Google/GitHub OAuth — BERIKUTNYA.
 7. Tokopay (create + webhook + cek) — PALING AKHIR, setelah harga
    VIP final diputuskan Rams. Jangan aktifkan pembayaran sebelum
    dites end-to-end dengan nominal kecil.

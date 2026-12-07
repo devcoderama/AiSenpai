@@ -1,6 +1,7 @@
 // Router utama — gabung semua route + AppState (PgPool + Config).
 // Modul 1: /healthz + GET /api/models + GET /v1/models.
 // Modul 2: POST /api/auth/* (email OTP, refresh, logout, migrate-guest).
+// Modul 5: /api/keys (buat/daftar/cabut API key) + POST /v1/chat/completions.
 // Route lain (chat/keys/payments/admin) masih kerangka TODO.
 
 use std::sync::Arc;
@@ -44,6 +45,9 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/auth/refresh", post(auth::refresh))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/migrate-guest", post(auth::migrate_guest))
+        .route("/api/keys", post(keys::create_key).get(keys::list_keys))
+        .route("/api/keys/{id}", axum::routing::delete(keys::revoke_key))
+        .route("/v1/chat/completions", post(openai::chat_completions))
         .route("/api/chat", post(chat::chat))
         .route("/api/conversations", get(chat::list_conversations))
         .route(

@@ -449,3 +449,99 @@ pub async fn soft_delete_conversation(
     };
     Ok(result.rows_affected() > 0)
 }
+
+// ---------------------------------------------------------------------------
+// Modul 5: API keys (akses OpenAI-compatible /v1/*).
+// Yang disimpan: key_prefix (12 char pertama bagian acak) + key_hash
+// SHA-256. Key lengkap TIDAK PERNAH disimpan / di-log — hanya tampil
+// sekali di response pembuatan.
+// ---------------------------------------------------------------------------
+
+/// Satu API key (tanpa nilai aslinya — yang asli tidak ada di DB).
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct ApiKey {
+    pub id: Uuid,
+    pub name: String,
+    pub key_prefix: String,
+    pub is_active: bool,
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Simpan key baru. `key_hash` harus sudah SHA-256 dari key lengkap.
+pub async fn create_api_key(
+    pool: &PgPool,
+    user_id: Uuid,
+    name: &str,
+    key_prefix: &str,
+    key_hash: &str,
+) -> Result<ApiKey, sqlx::Error> {
+    sqlx::query_as::<_, ApiKey>(
+        "INSERT INTO api_keys (user_id, name, key_prefix, key_hash) \
+         VALUES ($1, $2, $3, $4) \
+         RETURNING id, name, key_prefix, is_active, last_used_at, created_at",
+    )
+    .bind(user_id)
+    .bind(name)
+    .bind(key_prefix)
+    .bind(key_hash)
+    .fetch_one(pool)
+    .await
+}
+
+/// Daftar key milik user (terbaru dulu). Key lengkap tidak ada di sini.
+pub async fn list_api_keys(pool: &PgPool, user_id: Uuid) -> Result<Vec<ApiKey>, sqlx::Error> {
+    sqlx::query_as::<_, ApiKey>(
+        "SELECT id, name, key_prefix, is_active, last_used_at, created_at \
+         FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Cabut key (is_active=false). Mengembalikan true bila ada yang diubah.
+pub async fn revoke_api_key(
+    pool: &PgPool,
+    key_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE api_keys SET is_active = false WHERE id = $1 AND user_id = $2 AND is_active = true",
+    )
+    .bind(key_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Cari key AKTIF berdasarkan hash — dipakai auth /v1/*.
+/// Mengembalikan pemilik key supaya limit mengikuti role pemilik.
+#[derive(Debug, sqlx::FromRow)]
+pub struct ApiKeyOwner {
+    pub key_id: Uuid,
+    pub user_id: Uuid,
+}
+
+pub async fn find_active_api_key(
+    pool: &PgPool,
+    key_hash: &str,
+) -> Result<Option<ApiKeyOwner>, sqlx::Error> {
+    sqlx::query_as::<_, ApiKeyOwner>(
+        "SELECT id AS key_id, user_id FROM api_keys \
+         WHERE key_hash = $1 AND is_active = true",
+    )
+    .bind(key_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Catat pemakaian terakhir key (dipanggil tiap /v1/chat/completions sukses).
+pub async fn touch_api_key(pool: &PgPool, key_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE api_keys SET last_used_at = now() WHERE id = $1")
+        .bind(key_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

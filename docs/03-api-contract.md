@@ -55,7 +55,7 @@ Response: `{"migrated_conversations": 3}`.
 ## 2. Chat (login / tamu) — `/api/chat`
 
 > ✅ TERIMPLEMENTASI (Modul 3, 8 Des 01:18 WIB, dites live lawan
-> upstream dummy). `/v1/chat/completions` belum — menyusul Modul 5.
+> upstream dummy). `/v1/chat/completions` sudah — Modul 5, 01:23 WIB.
 
 ### `POST /api/chat`
 Request:
@@ -95,6 +95,8 @@ ditampilkan dengan status itu (client tidak boleh mengirimnya).
 
 ## 4. API key client — `/api/keys` (login)
 
+> ✅ TERIMPLEMENTASI (Modul 5, 8 Des 01:23 WIB, dites live).
+
 - `POST /api/keys` `{"name":"Hermes"}` — Response SEKALI menampilkan
   key lengkap: `{"id":"...","name":"Hermes","key":"sk-aisenpai-...","prefix":"..."}`.
   Simpan key-nya saat itu juga — tidak bisa dilihat lagi.
@@ -102,6 +104,8 @@ ditampilkan dengan status itu (client tidak boleh mengirimnya).
 - `DELETE /api/keys/:id` — revoke (`is_active=false`).
 
 ## 5. OpenAI-compatible (API key) — `/v1/*`
+
+> ✅ TERIMPLEMENTASI (Modul 5, 8 Des 01:23 WIB, dites live lawan upstream dummy).
 
 ### `POST /v1/chat/completions`
 Request persis OpenAI:
