@@ -77,10 +77,12 @@ say "Port API: $API_PORT"
 if ! command -v psql >/dev/null 2>&1; then
   say "Memasang PostgreSQL…"
   apt-get update -qq --allow-releaseinfo-change
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql git curl ca-certificates openssl >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql git curl ca-certificates openssl pkg-config libssl-dev build-essential >/dev/null
 else
   say "PostgreSQL sudah ada — dilewati."
-  apt-get install -y -qq git curl ca-certificates openssl >/dev/null 2>&1 || true
+  # pkg-config + libssl-dev + build-essential: WAJIB untuk build Rust
+  # (openssl-sys gagal tanpa ini — kejadian 8 Des 03:55 WIB).
+  apt-get install -y -qq git curl ca-certificates openssl pkg-config libssl-dev build-essential >/dev/null 2>&1 || true
 fi
 systemctl enable --now postgresql >/dev/null 2>&1 || service postgresql start
 
@@ -166,6 +168,10 @@ else
   fi
 fi
 say "Membangun binary release (bisa beberapa menit)…"
+# Pastikan dependensi build ada SEBELUM cargo jalan (menutup celah
+# bila script versi lama yang jalan duluan sebelum repo diperbarui).
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pkg-config libssl-dev build-essential >/dev/null 2>&1 \
+  || say "PERINGATAN: gagal memasang pkg-config/libssl-dev — build mungkin gagal."
 (cd "$SRC_DIR/backend" && cargo build --release --locked)
 cp "$SRC_DIR/backend/target/release/aisenpai-server" "$APP_DIR/aisenpai-server"
 chown -R aisenpai:aisenpai "$APP_DIR"

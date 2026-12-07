@@ -40,7 +40,9 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
 1. Pasang PostgreSQL (bila belum ada) + buat role/database `aisenpai`.
 2. Buat env `/etc/aisenpai/backend.env` (mode 600) — `DBPASS`,
    `JWT_SECRET`, `OTP_PEPPER` dibuat acak di VPS; sisanya placeholder.
-3. Pasang Rust (rustup, profil minimal) bila belum ada.
+3. Pasang Rust (rustup, profil minimal) bila belum ada, plus
+   dependensi build `pkg-config`, `libssl-dev`, `build-essential`
+   (wajib — tanpa ini build gagal di `openssl-sys`).
 4. Clone/update repo ke `/opt/aisenpai/src`, `cargo build --release`,
    salin binary ke `/opt/aisenpai/aisenpai-server`.
 5. Terapkan `backend/schema.sql` (idempoten).
