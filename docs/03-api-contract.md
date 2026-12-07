@@ -18,6 +18,9 @@ token 30 hari, hash saja di DB).
 
 ## 1. Auth — `/api/auth/*`
 
+> ✅ TERIMPLEMENTASI (Modul 2, 8 Des 00:53 WIB, dites live end-to-end
+> dengan SMTP dummy). Google/GitHub OAuth belum — menyusul Modul 6.
+
 ### `POST /api/auth/email/start`
 Request: `{"email":"..."}`
 Response: `{"message":"Kode OTP dikirim (bila email terdaftar)."}` —

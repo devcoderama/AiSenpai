@@ -1,7 +1,17 @@
 // Config — semua nilai dari environment (.env di dev, env server di VPS).
 // Secret (MUSE2API_KEY, JWT_SECRET, ...) TIDAK PERNAH hardcode di sini.
-// Modul 1 baru memakai database_url + port; field lain dibaca sebagai
-// Option supaya server tetap jalan sebelum OAuth/Tokopay diisi.
+
+/// Konfigurasi SMTP untuk kirim OTP.
+/// Gmail: host smtp.gmail.com, port 587, STARTTLS, user + App Password.
+/// Dummy lokal (tes): host 127.0.0.1, port 1025, use_tls=false, tanpa user/pass.
+#[derive(Debug, Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub use_tls: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -9,6 +19,12 @@ pub struct Config {
     pub port: u16,
     pub app_base_url: String,
     pub api_base_url: String,
+    /// Rahasia JWT access token (15 menit). Wajib diisi — server tidak
+    /// boleh jalan dengan secret default.
+    pub jwt_secret: String,
+    /// Pepper untuk hash OTP (SHA-256). Beda dengan JWT_SECRET.
+    pub otp_pepper: String,
+    pub smtp: SmtpConfig,
 }
 
 impl Config {
@@ -24,11 +40,37 @@ impl Config {
             .unwrap_or_else(|_| "https://chat.app-premium.my.id".to_string());
         let api_base_url = std::env::var("API_BASE_URL")
             .unwrap_or_else(|_| "https://aisenpai2api.app-premium.my.id".to_string());
+        let jwt_secret = std::env::var("JWT_SECRET").map_err(|_| {
+            "JWT_SECRET belum diisi — buat string acak panjang, jangan pakai default".to_string()
+        })?;
+        if jwt_secret.len() < 32 {
+            return Err("JWT_SECRET terlalu pendek (minimal 32 karakter)".to_string());
+        }
+        let otp_pepper = std::env::var("OTP_PEPPER").map_err(|_| {
+            "OTP_PEPPER belum diisi — buat string acak lain, jangan sama dengan JWT_SECRET"
+                .to_string()
+        })?;
+        let smtp = SmtpConfig {
+            host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "smtp.gmail.com".to_string()),
+            port: std::env::var("SMTP_PORT")
+                .ok()
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(587),
+            username: std::env::var("SMTP_USER").unwrap_or_default(),
+            password: std::env::var("SMTP_PASS").unwrap_or_default(),
+            use_tls: std::env::var("SMTP_TLS")
+                .ok()
+                .map(|v| v != "false" && v != "0")
+                .unwrap_or(true),
+        };
         Ok(Self {
             database_url,
             port,
             app_base_url,
             api_base_url,
+            jwt_secret,
+            otp_pepper,
+            smtp,
         })
     }
 }

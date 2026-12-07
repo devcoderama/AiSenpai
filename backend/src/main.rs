@@ -1,4 +1,5 @@
-// AiSenpai backend — entrypoint (Modul 1: /healthz + /v1/models).
+// AiSenpai backend — entrypoint.
+// Modul 1: /healthz + /v1/models. Modul 2: auth email-OTP.
 // Alur: baca .env -> Config -> konek Postgres -> pasang router -> serve.
 
 mod auth;
@@ -26,9 +27,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::create_pool(&cfg.database_url).await?;
     tracing::info!("terhubung ke Postgres");
 
-    let app = routes::router(pool);
+    let app = routes::router(pool, cfg.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
-    tracing::info!("mendengarkan di http://{addr}  (GET /healthz, GET /v1/models)");
+    tracing::info!(
+        "mendengarkan di http://{addr}  (GET /healthz, GET /v1/models, POST /api/auth/*)"
+    );
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;

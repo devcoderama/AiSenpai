@@ -1,13 +1,18 @@
-// Router utama — gabung semua route + AppState (PgPool yang dibagikan).
+// Router utama — gabung semua route + AppState (PgPool + Config).
 // Modul 1: /healthz + GET /api/models + GET /v1/models.
-// Route lain (auth/chat/keys/payments/admin) masih kerangka TODO.
+// Modul 2: POST /api/auth/* (email OTP, refresh, logout, migrate-guest).
+// Route lain (chat/keys/payments/admin) masih kerangka TODO.
+
+use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use sqlx::PgPool;
+
+use crate::config::Config;
 
 pub mod admin;
 pub mod auth;
@@ -16,19 +21,29 @@ pub mod keys;
 pub mod openai;
 pub mod payments;
 
-/// State yang dibawa setiap handler. PgPool itu Clone, jadi router bisa
-/// membagikannya ke semua request tanpa Mutex.
+/// State yang dibawa setiap handler. PgPool dan Config itu Clone
+/// (Config dibungkus Arc), jadi router bisa membagikannya ke semua
+/// request tanpa Mutex.
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    pub config: Arc<Config>,
 }
 
-pub fn router(pool: PgPool) -> Router {
-    let state = AppState { pool };
+pub fn router(pool: PgPool, config: Config) -> Router {
+    let state = AppState {
+        pool,
+        config: Arc::new(config),
+    };
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/models", get(openai::list_models))
         .route("/v1/models", get(openai::list_models))
+        .route("/api/auth/email/start", post(auth::email_start))
+        .route("/api/auth/email/finish", post(auth::email_finish))
+        .route("/api/auth/refresh", post(auth::refresh))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/migrate-guest", post(auth::migrate_guest))
         .with_state(state)
 }
 

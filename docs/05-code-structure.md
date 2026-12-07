@@ -1,6 +1,15 @@
 # 05 — Rancangan Struktur Kode (Rust)
 
-> Status: RANCANGAN + MODUL 1 SELESAI 8 Des 00:44 WIB.
+> Status: RANCANGAN + MODUL 1–2 SELESAI 8 Des 00:53 WIB.
+> Modul 2 (auth email-OTP) SUDAH JALAN dan dites live end-to-end:
+> start → email OTP ditangkap dummy SMTP → finish kode benar dapat
+> JWT + refresh token (user free) → refresh jalan → migrate-guest
+> memindahkan 2 conversation tamu → logout mencabut session →
+> refresh sesudah logout 401. Kode salah 400 (attempts tercatat),
+> kode reuse 400, rate-limit 5 OTP/jam (ke-6 ditolak). Gmail asli
+> BELUM dites (butuh App Password Rams) — mailer sudah mendukung
+> STARTTLS Gmail, tes di atas memakai SMTP dummy lokal tanpa TLS.
+> Modul 1 SELESAI 8 Des 00:44 WIB.
 > Disetujui Rams 8 Des 00:21 WIB (Rust, role + limit, Tokopay, auth
 > Google/GitHub/email-OTP, tamu 5 chat/30 mnt, API key OpenAI-compatible).
 > Modul 1 (`/healthz` + `GET /v1/models` + `GET /api/models`) SUDAH
@@ -209,10 +218,10 @@ di `schema.sql`, tidak ada di log.
 
 ## 5. Urutan implementasi yang disarankan (buat belajar Rust)
 
-1. `main.rs` + `/healthz` + koneksi DB (jalan dulu, tanpa auth).
-2. `models` + `GET /v1/models` (baca tabel models).
-3. Auth email-OTP (paling gampang dites, tanpa OAuth dulu).
-4. Chat login + limit mingguan + upstream SSE (inti produk).
+1. ✅ `main.rs` + `/healthz` + koneksi DB (Modul 1, selesai 00:44).
+2. ✅ `models` + `GET /v1/models` (Modul 1, selesai 00:44).
+3. ✅ Auth email-OTP (Modul 2, selesai 00:53 — dites end-to-end).
+4. Chat login + limit mingguan + upstream SSE (inti produk) — BERIKUTNYA.
 5. Tamu + API key (`/v1/chat/completions`).
 6. Google/GitHub OAuth.
 7. Tokopay (create + webhook + cek) — PALING AKHIR, setelah harga
