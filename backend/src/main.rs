@@ -27,7 +27,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::create_pool(&cfg.database_url).await?;
     tracing::info!("terhubung ke Postgres");
 
-    let app = routes::router(pool, cfg.clone());
+    // CORS untuk dua hosting web (keputusan Rams 8 Des 01:42 WIB):
+    // web client (chat.app-premium.my.id) + dashboard admin
+    // (admin.app-premium.my.id) — keduanya SvelteKit + Netlify, keduanya
+    // manggil API ini dari browser. Dev lokal: Vite di 5173/5174.
+    // Token dikirim lewat header Authorization, bukan cookie — jadi
+    // tidak perlu allow_credentials.
+    use tower_http::cors::{AllowOrigin, CorsLayer};
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list([
+            "https://chat.app-premium.my.id".parse().unwrap(),
+            "https://admin.app-premium.my.id".parse().unwrap(),
+            "http://localhost:5173".parse().unwrap(),
+            "http://127.0.0.1:5173".parse().unwrap(),
+            "http://localhost:5174".parse().unwrap(),
+            "http://127.0.0.1:5174".parse().unwrap(),
+        ]))
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+            "X-Device-Id".parse().unwrap(),
+        ]);
+    let app = routes::router(pool, cfg.clone()).layer(cors);
     let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
     tracing::info!(
         "mendengarkan di http://{addr}  (GET /healthz, GET /v1/models, POST /api/auth/*)"

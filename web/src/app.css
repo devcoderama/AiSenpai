@@ -1,0 +1,247 @@
+/* AiSenpai — tema gelap (seperti Netflix/ChatGPT). Bahasa Indonesia. */
+
+:root {
+	--bg: #0f0f12;
+	--bg-2: #17171c;
+	--bg-3: #1f1f26;
+	--surface: #1c1c22;
+	--border: #2c2c35;
+	--text: #ececf1;
+	--muted: #9a9aa5;
+	--accent: #e50914; /* merah Netflix */
+	--accent-2: #ff4d4f;
+	--green: #22c55e;
+	--amber: #f59e0b;
+	--radius: 12px;
+	--radius-sm: 8px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+}
+
+body {
+	background: var(--bg);
+	color: var(--text);
+	font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	font-size: 16px;
+	line-height: 1.55;
+	min-height: 100vh;
+}
+
+a {
+	color: #7aa5ff;
+	text-decoration: none;
+}
+a:hover {
+	text-decoration: underline;
+}
+
+button {
+	font: inherit;
+	cursor: pointer;
+	border: none;
+	background: none;
+	color: inherit;
+}
+button:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+input,
+textarea,
+select {
+	font: inherit;
+	color: var(--text);
+	background: var(--bg-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	padding: 0.6rem 0.8rem;
+	width: 100%;
+}
+input:focus,
+textarea:focus,
+select:focus {
+	outline: 2px solid var(--accent);
+	outline-offset: 0;
+	border-color: var(--accent);
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.5rem;
+	background: var(--accent);
+	color: #fff;
+	font-weight: 600;
+	padding: 0.65rem 1.25rem;
+	border-radius: 999px;
+	border: none;
+	transition: background 0.15s;
+}
+.btn:hover {
+	background: var(--accent-2);
+	text-decoration: none;
+}
+.btn-ghost {
+	background: var(--bg-3);
+	color: var(--text);
+	border: 1px solid var(--border);
+}
+.btn-ghost:hover {
+	background: var(--surface);
+}
+.btn-danger {
+	background: #3a1518;
+	color: #ff6b6b;
+	border: 1px solid #5b2326;
+}
+.btn-sm {
+	padding: 0.4rem 0.9rem;
+	font-size: 0.9rem;
+}
+
+.card {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	padding: 1.25rem;
+}
+
+.muted {
+	color: var(--muted);
+}
+.small {
+	font-size: 0.85rem;
+}
+.error {
+	color: #ff6b6b;
+	background: #2a1416;
+	border: 1px solid #5b2326;
+	border-radius: var(--radius-sm);
+	padding: 0.6rem 0.8rem;
+}
+.success {
+	color: #4ade80;
+	background: #122b1a;
+	border: 1px solid #1f5c33;
+	border-radius: var(--radius-sm);
+	padding: 0.6rem 0.8rem;
+}
+.badge {
+	display: inline-block;
+	font-size: 0.75rem;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	padding: 0.15rem 0.5rem;
+	border-radius: 999px;
+	background: var(--bg-3);
+	border: 1px solid var(--border);
+	color: var(--muted);
+}
+.badge.vip {
+	background: #3a2a00;
+	border-color: #8a6d00;
+	color: #ffd75e;
+}
+.badge.admin {
+	background: #2a0a0a;
+	border-color: #8a1d1d;
+	color: #ff6b6b;
+}
+.badge.free {
+	color: var(--muted);
+}
+
+.container {
+	max-width: 960px;
+	margin: 0 auto;
+	padding: 1.5rem 1rem 3rem;
+}
+
+.topbar {
+	display: flex;
+	align-items: center;
+	gap: 1rem;
+	padding: 0.75rem 1rem;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-2);
+	position: sticky;
+	top: 0;
+	z-index: 10;
+}
+.topbar .logo {
+	font-weight: 800;
+	font-size: 1.25rem;
+	color: var(--text);
+}
+.topbar .logo span {
+	color: var(--accent);
+}
+.topbar nav {
+	display: flex;
+	gap: 0.25rem;
+	margin-left: auto;
+	align-items: center;
+	flex-wrap: wrap;
+}
+.topbar nav a {
+	color: var(--muted);
+	padding: 0.4rem 0.7rem;
+	border-radius: 999px;
+}
+.topbar nav a:hover,
+.topbar nav a.active {
+	color: var(--text);
+	background: var(--bg-3);
+	text-decoration: none;
+}
+
+.field {
+	margin-bottom: 1rem;
+}
+.field label {
+	display: block;
+	margin-bottom: 0.35rem;
+	font-weight: 600;
+	font-size: 0.9rem;
+}
+
+code {
+	background: var(--bg-3);
+	padding: 0.15rem 0.4rem;
+	border-radius: 6px;
+	font-size: 0.9em;
+	word-break: break-all;
+}
+
+.progress {
+	height: 10px;
+	background: var(--bg-3);
+	border-radius: 999px;
+	overflow: hidden;
+}
+.progress > div {
+	height: 100%;
+	background: var(--accent);
+	border-radius: 999px;
+}
+
+@media (max-width: 640px) {
+	.topbar nav a {
+		padding: 0.4rem 0.5rem;
+		font-size: 0.9rem;
+	}
+	.container {
+		padding: 1rem 0.75rem 2.5rem;
+	}
+}

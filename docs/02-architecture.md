@@ -31,17 +31,26 @@ melihat URL/key upstream, key Tokopay, atau JWT secret.
 - Schema: `backend/schema.sql` = `backend/migrations/0001_init.sql`
   (15 tabel, sudah dites di Postgres 16).
 
-### 2. Web — `web/` — domain `https://chat.app-premium.my.id`
-- SvelteKit, adapter Netlify, hosting Netlify (preferensi Rams).
-- Halaman: login (Google/GitHub/email-OTP), daftar chat, ruang chat,
+### 2. Web — DIPISAH DUA HOSTING (keputusan Rams 8 Des 01:42 WIB)
+- **Web client — `web/` — domain `https://chat.app-premium.my.id`:**
+  SvelteKit, adapter Netlify, hosting Netlify (preferensi Rams).
+  Halaman: login (Google/GitHub/email-OTP), daftar chat, ruang chat,
   pengaturan (system prompt, model, API key, pemakaian mingguan,
   upgrade VIP + bayar Tokopay).
+- **Dashboard admin — `admin-web/` — domain
+  `https://admin.app-premium.my.id`:** SvelteKit, adapter Netlify,
+  hosting Netlify terpisah. Halaman: ringkasan usage, pengguna +
+  ubah role, pembayaran, audit log. Login email+OTP (OAuth mendarat
+  di web client, bukan dashboard). Gaya dashboard Rams: tombol aksi
+  satu baris rata tengah (scroll), toggle Tokopay, tabel pendek +
+  halaman detail.
 - History dari server (bukan localStorage saja) — supaya sama di
   web + Android. History tamu bisa dipindah ke akun setelah login
   (`POST /api/auth/migrate-guest`).
 - Panggil backend: `POST /api/chat` + `/v1/chat/completions`
   (keduanya ke `https://aisenpai2api.app-premium.my.id`, bukan
-  ke muse2api).
+  ke muse2api). Backend mengizinkan CORS untuk kedua domain web +
+  localhost:5173/5174 (dev).
 
 ### 3. Android — `android/`
 - Kotlin native, Jetpack Compose, Material 3.

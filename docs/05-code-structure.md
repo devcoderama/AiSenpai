@@ -119,7 +119,8 @@ AiSenpai/
 │           ├── tokopay.rs   # signature MD5 + create order + cek status
 │           ├── billing.rs   # paid -> subscription + role vip (idempotent)
 │           └── mail.rs      # kirim OTP email (provider menyusul)
-├── web/                     # SvelteKit + Netlify (rencana, belum dibuat)
+├── web/                     # SvelteKit + Netlify — web client (chat.app-premium.my.id)
+├── admin-web/               # SvelteKit + Netlify — dashboard admin (admin.app-premium.my.id)
 └── android/                 # Kotlin + Jetpack Compose (rencana, belum dibuat)
 ```
 
@@ -297,8 +298,26 @@ di `schema.sql`, tidak ada di log.
    membuat subscription (tanpa masa berlaku) — VIP dari pembayaran
    yang punya subscription 30 hari; job penurunan VIP saat
    subscription habis masih TODO.
-9. Web frontend (SvelteKit/Netlify) — BERIKUTNYA.
-10. Android app (Kotlin/Compose).
+9. ✅ Web frontend (Modul 9, selesai 02:02) — DIPISAH DUA HOSTING
+   (keputusan Rams 8 Des 01:42 WIB): `web/` = web client
+   (chat.app-premium.my.id), `admin-web/` = dashboard admin
+   (admin.app-premium.my.id). Keduanya SvelteKit + adapter-netlify,
+   tema gelap, UI Indonesia. Backend ditambah CORS untuk kedua
+   domain + localhost:5173/5174 (sebelumnya tower-http cors ada di
+   Cargo.toml tapi layer-nya belum dipasang — browser bakal blokir).
+   Web client: landing, login Google/GitHub/email-OTP, callback
+   fragment + migrate-guest, chat SSE streaming (fallback non-stream
+   bila stream kosong; perbaikan bug remount goto() saat streaming),
+   pengaturan (usage + API keys), premium (VIP Rp25.000, 10 channel,
+   checkout QR/VA + Cek Pembayaran). Dashboard admin: ringkasan
+   usage, pengguna + ubah role (audit log), pembayaran, audit log —
+   gaya Rams (tombol sebaris, toggle Tokopay, tabel pendek + detail).
+   Dites live lawan backend dummy (Playwright): web 21/21 cek lolos,
+   admin 23/24 (1 asersi tes kedaluwarsa, bukan bug). Yang belum:
+   OAuth asli, Tokopay asli, deploy Netlify (netlify.toml siap;
+   domain admin masih perlu diputuskan Rams), markdown rendering
+   pesan (sengaja belum).
+10. Android app (Kotlin/Compose) — BERIKUTNYA.
 
 BACKEND SELESAI (Modul 1-8): healthz, models, auth email-OTP,
 chat + limit + upstream, API key + /v1/chat/completions, OAuth

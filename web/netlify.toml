@@ -1,0 +1,8 @@
+# AiSenpai web client — deploy ke Netlify (preferensi Rams 29 Nov:
+# proyek baru pakai Netlify, bukan Vercel).
+[build]
+  command = "npm run build"
+  publish = "build"
+
+[build.environment]
+  NODE_VERSION = "22"
