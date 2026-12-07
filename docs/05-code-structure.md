@@ -328,6 +328,9 @@ di `schema.sql`, tidak ada di log.
     rustup minimal, cargo build --release, schema idempoten, systemd,
     backup harian pg_dump (7 hari), vhost nginx + Let's Encrypt
     (tanpa redirect paksa — pelajaran Cloudflare Flexible).
+    Port API dipilih otomatis saat install (cek bentrok dulu, kandidat
+    3000–3100; port lama dipertahankan saat update; bisa dipaksa lewat
+    env API_PORT).
     Yang masih harus Rams lakukan di VPS: isi kredensial di env
     (MUSE2API_KEY, OAuth, Tokopay, SMTP), restart service, promosi
     admin pertama via psql, DNS A record. Web client + admin-web

@@ -29,7 +29,10 @@ SRC_DIR="/opt/aisenpai/src"
 APP_DIR="/opt/aisenpai"
 ENV_DIR="/etc/aisenpai"
 ENV_FILE="$ENV_DIR/backend.env"
-API_PORT="3000"
+# Port API: bisa dipaksa lewat env API_PORT. Bila tidak dipaksa,
+# installer memakai PORT dari env lama (bila sudah pernah terpasang)
+# atau memilih port kosong pertama dari daftar kandidat — supaya
+# tidak bentrok dengan proyek lain di VPS ini.
 DOMAIN_API="${DOMAIN_API:-aisenpai2api.app-premium.my.id}"
 APP_BASE_URL="https://chat.app-premium.my.id"
 
@@ -37,10 +40,38 @@ say() { echo "[aisenpai] $*"; }
 [ "$(id -u)" = "0" ] || { echo "Jalankan sebagai root (sudo)."; exit 1; }
 
 echo "================ SURVEI SINGKAT ================"
-ss -tlnp 2>/dev/null | awk 'NR==1 || /:(80|443|5432|3000) /' || true
+ss -tlnp 2>/dev/null | awk 'NR==1 || /:(80|443|3306|5432|18080|3000|3001|3002) /' || true
 free -m | head -2
 df -h / | tail -1
 echo "================================================"
+
+# --- 0. Pilih port API (cek bentrok dulu) -------------------------------
+port_in_use() {
+  # 1) ss bila ada; 2) fallback /dev/tcp bawaan bash.
+  if command -v ss >/dev/null 2>&1; then
+    ss -tln 2>/dev/null | grep -q ":$1[[:space:]]"
+  else
+    (echo > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
+  fi
+}
+if [ -n "${API_PORT:-}" ]; then
+  if port_in_use "$API_PORT"; then
+    say "PERINGATAN: port $API_PORT sudah dipakai proyek lain — API akan gagal start bila port itu tidak dibebaskan. Paksa port lain, mis. API_PORT=3001."
+  fi
+elif [ -f "$ENV_FILE" ]; then
+  # Sudah pernah terpasang: pertahankan port lama. Service sedang jalan
+  # di port itu — jangan pindah sendiri tiap update.
+  API_PORT="$(grep -E '^PORT=' "$ENV_FILE" | cut -d= -f2 | tr -d '[:space:]')"
+  say "Mempertahankan port lama dari env: $API_PORT"
+else
+  API_PORT=""
+  for CAND in 3000 3001 3002 3003 3004 3005 3010 3020 3030 3100; do
+    if ! port_in_use "$CAND"; then API_PORT="$CAND"; break; fi
+  done
+  [ -n "$API_PORT" ] || { echo "Tidak ada port kosong dari kandidat 3000-3100 — jalankan dengan API_PORT=<port> manual."; exit 1; }
+  [ "$API_PORT" = "3000" ] || say "Port 3000 sudah dipakai — memakai port kosong $API_PORT."
+fi
+say "Port API: $API_PORT"
 
 # --- 1. Paket dasar + PostgreSQL -------------------------------------
 if ! command -v psql >/dev/null 2>&1; then

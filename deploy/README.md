@@ -15,6 +15,16 @@ script yang lanjut memperbarui repo + memasang semuanya. Setelah itu
 masih ada 4 langkah manual di §1 (isi kredensial, restart, promosi
 admin, DNS) — itu tidak bisa diotomatiskan karena butuh secret Rams.
 
+**Port API dipilih otomatis:** installer mengecek dulu port 3000 —
+bila sudah dipakai proyek lain, ia memakai port kosong pertama dari
+`3001, 3002, 3003, 3004, 3005, 3010, 3020, 3030, 3100`, lalu menulis
+port itu ke env + vhost nginx. Bila sudah pernah terpasang, port lama
+dipertahankan (tidak pindah sendiri tiap update). Paksa port tertentu:
+
+```bash
+sudo API_PORT=3005 bash /opt/aisenpai/src/deploy/install-vps.sh
+```
+
 ## 1. Backend (VPS, Rust + PostgreSQL + nginx)
 
 Satu script idempoten (pola `deploy/install-vps.sh` SubSenpai).
