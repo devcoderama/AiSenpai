@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+build/
+.svelte-kit/
+android/build/
+android/.gradle/
+android/local.properties
+*.apk
+.DS_Store
