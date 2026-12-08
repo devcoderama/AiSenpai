@@ -2,6 +2,7 @@
 	// Pengaturan ala ChatGPT: nav kiri (Cari + seksi + Keluar di bawah),
 	// konten tengah ~730px, baris label-kiri/kontrol-kanan.
 	// Konten yang sudah ada (profil, usage, API keys) dipertahankan — hanya disusun ulang.
+	import Icon from '$lib/Icon.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import {
@@ -178,7 +179,7 @@
 
 <div class="settings-shell">
 	<aside class="settings-nav">
-		<a class="back-link" href="/chat">← {$dict.settings.backToApp}</a>
+		<a class="back-link" href="/chat"><Icon name="arrow-left" /> {$dict.settings.backToApp}</a>
 		<div class="nav-search">
 			<input
 				type="text"
@@ -403,7 +404,7 @@
 			{#if section === 'akses'}
 				<h2>{$dict.settings.apiKeys}</h2>
 				<p class="muted small">{$dict.settings.apiKeysDesc}</p>
-				<p class="muted small"><a href="/docs/api">Lihat dokumentasi API →</a></p>
+				<p class="muted small"><a href="/docs/api">Lihat dokumentasi API <Icon name="arrow-right" /></a></p>
 
 				{#if createdKey}
 					<div class="success">

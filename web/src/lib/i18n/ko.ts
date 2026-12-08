@@ -8,7 +8,7 @@ export const ko: Dict = {
 		cancel: '취소',
 		close: '닫기',
 		copy: '복사',
-		copied: '복사됨 ✓',
+		copied: '복사됨',
 		delete: '삭제',
 		back: '뒤로',
 		login: '로그인',

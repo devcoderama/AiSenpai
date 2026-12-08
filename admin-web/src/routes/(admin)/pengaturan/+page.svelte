@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Pengaturan admin — sederhana: Umum (bahasa), Tampilan (3 kartu
 	// pratinjau tema ala ChatGPT), Akun (profil + pemakaian + keluar).
+	import Icon from '$lib/Icon.svelte';
 	import { goto } from '$app/navigation';
 	import { clearSession, fetchMyUsage, getSession, HttpError, type MyUsage } from '$lib/api';
 	import { dict, fmtNum, LANG_OPTIONS, langPref, setLangPref, type LangPref } from '$lib/i18n';
@@ -57,7 +58,7 @@
 
 <div class="settings-shell">
 	<aside class="settings-nav">
-		<a class="back-link" href="/">← {$dict.settings.backToApp}</a>
+		<a class="back-link" href="/"><Icon name="arrow-left" /> {$dict.settings.backToApp}</a>
 		<nav>
 			{#each navItems as n (n.id)}
 				<button

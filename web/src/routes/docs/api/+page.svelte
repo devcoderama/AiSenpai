@@ -3,6 +3,7 @@
 	// Ditulis Bahasa Indonesia (pengguna utama Rams + pengguna AiSenpai);
 	// contoh kode berbahasa Inggris mengikuti konvensi OpenAI.
 	// TIDAK pakai $dict: halaman teknis, bukan UI aplikasi.
+	import Icon from '$lib/Icon.svelte';
 	import { onMount } from 'svelte';
 
 	onMount(() => {
@@ -39,7 +40,7 @@
 					}
 					ta.remove();
 				}
-				btn.textContent = ok ? 'Disalin ✓' : 'Gagal menyalin';
+				btn.textContent = ok ? 'Disalin' : 'Gagal menyalin';
 				setTimeout(() => (btn.textContent = 'Salin'), 1500);
 			});
 			wrap.appendChild(btn);
@@ -56,7 +57,7 @@
 </svelte:head>
 
 <div class="container docs">
-	<p><a href="/">← Beranda</a></p>
+	<p><a href="/"><Icon name="arrow-left" /> Beranda</a></p>
 	<h1>Dokumentasi API</h1>
 	<p class="muted">
 		API AiSenpai mengikuti format <b>OpenAI API v1</b> — jadi bisa dipakai di agent atau router apa
@@ -84,7 +85,7 @@
 
 	<h2>1. Buat API key</h2>
 	<ol>
-		<li>Masuk ke AiSenpai, buka <a href="/pengaturan">Pengaturan → Kelola akses</a>.</li>
+		<li>Masuk ke AiSenpai, buka <a href="/pengaturan">Pengaturan <Icon name="arrow-right" /> Kelola akses</a>.</li>
 		<li>Beri nama key (mis. <code>9router</code> atau <code>opencode</code>), lalu <b>Buat key</b>.</li>
 		<li>Salin key-nya <b>segera</b> — key lengkap (<code>sk-aisenpai-</code> + 32 karakter) hanya
 			ditampilkan sekali. Di server hanya tersimpan prefix + hash-nya.</li>

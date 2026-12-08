@@ -8,7 +8,7 @@ export const zh: Dict = {
 		cancel: '取消',
 		close: '关闭',
 		copy: '复制',
-		copied: '已复制 ✓',
+		copied: '已复制',
 		delete: '删除',
 		back: '返回',
 		login: '登录',

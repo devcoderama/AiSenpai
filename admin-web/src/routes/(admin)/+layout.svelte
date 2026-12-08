@@ -5,14 +5,22 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { clearSession, fetchMyUsage, getSession, HttpError } from '$lib/api';
+	import Icon from '$lib/Icon.svelte';
+	import type { IconName } from '$lib/icons';
 	import { dict } from '$lib/i18n';
 	import { effectiveTheme, setThemePref, themePref, type ThemePref } from '$lib/theme';
 	import { onMount } from 'svelte';
+	import { fade } from 'svelte/transition';
 
 	let { children } = $props();
 
 	// status: 'cek' | 'ok' | 'bukan-admin' | 'belum-login'
 	let status = $state<'cek' | 'ok' | 'bukan-admin' | 'belum-login'>('cek');
+	// Transisi hormati prefers-reduced-motion (durasi 0 bila aktif).
+	const reduceMotion =
+		typeof window !== 'undefined' &&
+		window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const anim = (ms: number) => (reduceMotion ? 0 : ms);
 	let myEmail = $state('');
 	let myRole = $state('');
 
@@ -89,10 +97,10 @@
 		setThemePref(next);
 	}
 
-	let navItems = $derived([
-		{ id: 'dashboard', href: '/', label: $dict.nav.dashboard, icon: 'grid' },
+	let navItems: { id: string; href: string; label: string; icon: IconName }[] = $derived([
+		{ id: 'dashboard', href: '/', label: $dict.nav.dashboard, icon: 'table-cells-large' },
 		{ id: 'users', href: '/pengguna', label: $dict.nav.users, icon: 'users' },
-		{ id: 'payments', href: '/pembayaran', label: $dict.nav.payments, icon: 'card' },
+		{ id: 'payments', href: '/pembayaran', label: $dict.nav.payments, icon: 'credit-card' },
 		{ id: 'cookies', href: '/cookie', label: $dict.nav.cookies, icon: 'key' },
 		{ id: 'audit', href: '/audit', label: $dict.nav.audit, icon: 'list' }
 	]);
@@ -139,7 +147,7 @@
 					aria-label={$dict.common.hideSidebar}
 					title={$dict.common.hideSidebar}
 				>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5" /><path d="m18 17-5-5 5-5" /></svg>
+					<Icon name="angles-left" />
 				</button>
 			</div>
 
@@ -152,17 +160,7 @@
 						onclick={closeSidebar}
 						title={item.label}
 					>
-						{#if item.icon === 'grid'}
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
-						{:else if item.icon === 'users'}
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
-						{:else if item.icon === 'card'}
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M2 10h20" /></svg>
-						{:else if item.icon === 'key'}
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5" /><path d="m21 2-9.6 9.6" /><path d="m15.5 7.5 3 3L22 7l-3-3" /></svg>
-						{:else}
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13" /><path d="M8 12h13" /><path d="M8 18h13" /><path d="M3 6h.01" /><path d="M3 12h.01" /><path d="M3 18h.01" /></svg>
-						{/if}
+												<Icon name={item.icon} />
 						<span class="nav-label">{item.label}</span>
 					</a>
 				{/each}
@@ -170,7 +168,7 @@
 
 			<div class="side-bottom">
 				<a href="/pengaturan" class="nav-item" class:active={settingsActive} onclick={closeSidebar} title={$dict.nav.settings}>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></svg>
+					<Icon name="gear" />
 					<span class="nav-label">{$dict.nav.settings}</span>
 				</a>
 				<a href="/pengaturan" class="profile" onclick={closeSidebar} title={myEmail}>
@@ -181,7 +179,7 @@
 					</span>
 				</a>
 				<button class="nav-item logout" onclick={keluar} title={$dict.nav.logout}>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /></svg>
+					<Icon name="right-from-bracket" />
 					<span class="nav-label">{$dict.nav.logout}</span>
 				</button>
 			</div>
@@ -190,6 +188,7 @@
 		{#if drawerOpen}
 			<div
 				class="drawer-backdrop"
+				transition:fade={{ duration: anim(150) }}
 				role="presentation"
 				onclick={closeSidebar}
 				onkeydown={(e) => e.key === 'Escape' && closeSidebar()}
@@ -204,7 +203,7 @@
 					aria-label={$dict.common.showSidebar}
 					title={$dict.common.showSidebar}
 				>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h16" /></svg>
+					<Icon name="bars" />
 				</button>
 				<span class="topbar-title">AiSenpai {$dict.common.admin}</span>
 				<span class="topbar-spacer"></span>
@@ -215,9 +214,9 @@
 					title="{$dict.common.themeCycle} ({$themePref})"
 				>
 					{#if $effectiveTheme === 'dark'}
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
+						<Icon name="moon" />
 					{:else}
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg>
+						<Icon name="sun" />
 					{/if}
 				</button>
 			</header>
@@ -316,19 +315,17 @@
 		background: var(--sidebar-hover);
 		font-weight: 600;
 	}
-	.nav-item svg {
-		width: 1.2rem;
-		height: 1.2rem;
-		flex-shrink: 0;
+	.nav-item :global(.fa-icon) {
+		font-size: 1.2rem;
 		color: var(--muted);
 	}
-	.nav-item.active svg {
+	.nav-item.active :global(.fa-icon) {
 		color: var(--text);
 	}
 	.nav-item.logout {
 		color: var(--danger);
 	}
-	.nav-item.logout svg {
+	.nav-item.logout :global(.fa-icon) {
 		color: var(--danger);
 	}
 	.side-bottom {

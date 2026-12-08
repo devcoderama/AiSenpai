@@ -10,10 +10,17 @@
 		type AuditLog
 	} from '$lib/api';
 	import { dict, fmtNum, t } from '$lib/i18n';
+	import Skeleton from '$lib/Skeleton.svelte';
 	import Toggle from '$lib/Toggle.svelte';
 	import { onMount } from 'svelte';
+	import { fade } from 'svelte/transition';
 
 	let data = $state<AdminUsage | null>(null);
+	// Transisi hormati prefers-reduced-motion (durasi 0 bila aktif).
+	const reduceMotion =
+		typeof window !== 'undefined' &&
+		window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const anim = (ms: number) => (reduceMotion ? 0 : ms);
 	let loading = $state(true);
 	let error = $state('');
 
@@ -84,12 +91,17 @@
 <p class="muted">{$dict.dashboard.weekNote(data?.week_start ?? '')}</p>
 
 {#if loading}
-	<p class="muted">{$dict.common.loading}</p>
+	<div class="stats" aria-hidden="true">
+		{#each [1, 2, 3, 4] as i (i)}
+			<div class="stat"><Skeleton lines={2} /></div>
+		{/each}
+	</div>
+	<div class="card"><Skeleton lines={3} /></div>
 {:else if error}
 	<div class="error">{error}</div>
 	<div class="actions"><button onclick={muat}>{$dict.common.retry}</button></div>
 {:else if data}
-	<div class="stats">
+	<div class="stats" transition:fade={{ duration: anim(150) }}>
 		<div class="stat">
 			<div class="num">{fmtNum(data.summary.total_users)}</div>
 			<div class="label">{$dict.dashboard.totalUsers}</div>

@@ -2,6 +2,7 @@
 	// Halaman Premium — logika pembayaran SAMA seperti sebelumnya
 	// (create/check/list, QR/VA/pay URL, riwayat); hanya tampilan yang
 	// dibuat bersih ala ChatGPT + string lewat i18n.
+	import Icon from '$lib/Icon.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import {
@@ -162,7 +163,7 @@
 			{#if checkout.checkout_url}
 				<p>
 					<a class="btn" href={checkout.checkout_url} target="_blank" rel="noreferrer"
-						>{$dict.premium.openPayPage} →</a
+						>{$dict.premium.openPayPage} <Icon name="arrow-right" /></a
 					>
 				</p>
 			{/if}

@@ -8,7 +8,7 @@ export const es: Dict = {
 		cancel: 'Cancelar',
 		close: 'Cerrar',
 		copy: 'Copiar',
-		copied: 'Copiado ✓',
+		copied: 'Copiado',
 		delete: 'Eliminar',
 		back: 'Atrás',
 		login: 'Iniciar sesión',

@@ -7,7 +7,7 @@ export const id = {
 		cancel: 'Batal',
 		close: 'Tutup',
 		copy: 'Salin',
-		copied: 'Disalin ✓',
+		copied: 'Disalin',
 		delete: 'Hapus',
 		back: 'Kembali',
 		login: 'Masuk',

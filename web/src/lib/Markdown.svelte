@@ -15,7 +15,7 @@
 		out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
 		out = out.replace(
 			/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
-			'<a href="$2" target="_blank" rel="noreferrer">$1</a>'
+			'<a href="$2" rel="noreferrer">$1</a>'
 		);
 		return out;
 	}

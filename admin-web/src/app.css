@@ -460,8 +460,10 @@ tbody tr:hover {
 	letter-spacing: 0.04em;
 	padding: 0.15rem 0.5rem;
 	border-radius: 999px;
-	background: var(--surface-2);
-	border: 1px solid var(--border);
+	background: var(--glass-bg);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
+	border: 1px solid var(--glass-border);
 	color: var(--muted);
 }
 .badge-admin {
@@ -638,6 +640,23 @@ pre.detail {
 	margin-top: 0.75rem;
 }
 
+/* Ukuran ikon FontAwesome per konteks — SVG lama di layout sudah
+   diganti <Icon>, jadi aturan `svg` di komponen tidak lagi berlaku. */
+.icon-btn .fa-icon {
+	font-size: 1.25rem;
+}
+.nav-item .fa-icon {
+	font-size: 1.2rem;
+}
+.oauth-btn .fa-icon {
+	font-size: 1.15rem;
+}
+.back-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+}
+
 ::-webkit-scrollbar {
 	width: 8px;
 	height: 8px;
@@ -653,6 +672,20 @@ pre.detail {
 @media (max-width: 640px) {
 	.container {
 		padding: 1rem 0.75rem 2.5rem;
+	}
+}
+
+/* Hormati prefers-reduced-motion (baru di admin — web sudah punya):
+   matikan animasi/transisi CSS. Transisi Svelte memakai durasi 0 bila
+   preferensi ini aktif. */
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
 	}
 }
 

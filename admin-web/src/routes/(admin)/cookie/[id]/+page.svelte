@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/Icon.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import {
@@ -230,7 +231,7 @@
 	<div class="actions"><button onclick={muat}>{$dict.common.retry}</button></div>
 {:else if cookie}
 	<div class="actions" style="justify-content: flex-start;">
-		<a class="btn btn-ghost" href="/cookie">← {$dict.cookies.title}</a>
+		<a class="btn btn-ghost" href="/cookie"><Icon name="arrow-left" /> {$dict.cookies.title}</a>
 	</div>
 	<h1>{cookie.label}</h1>
 	<p class="muted">

@@ -5,6 +5,7 @@
 	// Logika chat/auth/API TIDAK diubah — hanya tampilan.
 	import { goto } from '$app/navigation';
 	import { onDestroy, onMount } from 'svelte';
+	import { fade } from 'svelte/transition';
 	import {
 		ApiError,
 		ATTACH_LIMITS,
@@ -29,7 +30,9 @@
 		type Usage
 	} from '$lib/api';
 	import { dict, lang, LOCALES } from '$lib/i18n';
+	import Icon from '$lib/Icon.svelte';
 	import Markdown from '$lib/Markdown.svelte';
+	import Skeleton from '$lib/Skeleton.svelte';
 	import { getProfile } from '$lib/profile';
 	import { openLoginModal } from '$lib/ui';
 
@@ -46,6 +49,11 @@
 	/** Progres generate media (v1) selama streaming — null = chat teks biasa. */
 	let mediaProgress = $state<{ kind: 'image' | 'video'; progress: number | null } | null>(null);
 	let loading = $state(false);
+	// Transisi Svelte hormati prefers-reduced-motion (durasi 0 bila aktif).
+	const reduceMotion =
+		typeof window !== 'undefined' &&
+		window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const anim = (ms: number) => (reduceMotion ? 0 : ms);
 	let error = $state('');
 	let usage = $state<Usage | null>(null);
 	let models = $state<Model[]>([]);
@@ -667,7 +675,7 @@
 							</video>
 						{:else}
 							<span class="chip-file-icon" aria-hidden="true">
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+								<Icon name="file" />
 							</span>
 						{/if}
 						<span class="chip-meta">
@@ -690,7 +698,7 @@
 							title={$dict.chat.attachRemove}
 							onclick={() => removePending(p.key)}
 						>
-							×
+							<Icon name="xmark" />
 						</button>
 					</div>
 				{/each}
@@ -711,20 +719,20 @@
 					title={$dict.chat.attach}
 					onclick={() => toggleMenu('attach')}
 				>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+					<Icon name="plus" />
 				</button>
 				{#if openMenu === 'attach'}
-					<div class="popover attach-pop" role="menu">
+					<div class="popover attach-pop" transition:fade={{ duration: anim(120) }} role="menu">
 						<button type="button" class="attach-item" onclick={() => pickFiles('photo')}>
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></svg>
+							<Icon name="camera" />
 							<span>{$dict.chat.attachPhoto}</span>
 						</button>
 						<button type="button" class="attach-item" onclick={() => pickFiles('video')}>
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" /></svg>
+							<Icon name="video" />
 							<span>{$dict.chat.attachVideo}</span>
 						</button>
 						<button type="button" class="attach-item" onclick={() => pickFiles('file')}>
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+							<Icon name="file" />
 							<span>{$dict.chat.attachFile}</span>
 						</button>
 					</div>
@@ -782,7 +790,7 @@
 				aria-label={$dict.chat.send}
 				title={$dict.chat.send}
 			>
-				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+				<Icon name="arrow-up" />
 			</button>
 		</form>
 		<p class="footer">
@@ -831,7 +839,7 @@
 													title={att.filename}
 												>
 													<span class="att-file-icon" aria-hidden="true">
-														<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+														<Icon name="file" />
 													</span>
 													<span class="att-file-meta">
 														<span class="att-file-name">{att.filename}</span>
@@ -866,7 +874,7 @@
 					setTimeout(() => searchInput?.focus(), 50);
 				}}
 			>
-				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+				<Icon name="magnifying-glass" />
 			</button>
 			<button
 				class="icon-btn side-icon hide-btn"
@@ -874,7 +882,7 @@
 				title={$dict.chat.hideSidebar}
 				onclick={() => (sidebarOpen = false)}
 			>
-				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /></svg>
+				<Icon name="table-columns" />
 			</button>
 		</div>
 		<button
@@ -883,16 +891,16 @@
 			title={$dict.chat.showSidebar}
 			onclick={() => (sidebarOpen = true)}
 		>
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /></svg>
+			<Icon name="table-columns" />
 		</button>
 
 		<button class="side-item new-chat" onclick={newChat}>
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>
+			<Icon name="pen-to-square" />
 			<span class="side-label">{$dict.sidebar.newChat}</span>
 		</button>
 
 		<div class="search-box">
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+			<Icon name="magnifying-glass" />
 			<input
 				bind:this={searchInput}
 				type="text"
@@ -929,7 +937,7 @@
 									togglePin(c);
 								}}
 							>
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l1 7 3 3v2H5v-2l3-3 1-7z" /><path d="M12 16v5" /></svg>
+								<Icon name="thumbtack" />
 							</button>
 							<button
 								class="mini-btn"
@@ -941,11 +949,11 @@
 									toggleMenu('item');
 								}}
 							>
-								<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+								<Icon name="ellipsis" />
 							</button>
 						</span>
 						{#if openMenu === 'item' && menuItemId === c.id}
-							<div class="popover item-pop">
+							<div class="popover item-pop" transition:fade={{ duration: anim(120) }}>
 								<button onclick={() => togglePin(c)}>
 									{pinnedIds.includes(c.id) ? $dict.chat.unpinChat : $dict.chat.pinChat}
 								</button>
@@ -966,7 +974,7 @@
 			{#if $authUser}
 				{#if $authUser.role !== 'vip' && $authUser.role !== 'admin'}
 					<a class="upgrade-pill" href="/premium">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v10H4V12" /><path d="M2 7h20v5H2z" /><path d="M12 22V7" /><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" /><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" /></svg>
+						<Icon name="gift" />
 						<span class="side-label">{$dict.sidebar.upgradeCta}</span>
 					</a>
 				{/if}
@@ -979,7 +987,7 @@
 						</span>
 					</button>
 					{#if openMenu === 'profile'}
-						<div class="popover profile-pop">
+						<div class="popover profile-pop" transition:fade={{ duration: anim(120) }}>
 							<div class="profile-head">
 								<span class="avatar">{avatarInitial($authUser.email)}</span>
 								<div>
@@ -991,7 +999,7 @@
 								{$dict.common.settings}
 							</button>
 							<button class="link-blue" onclick={() => { closeAllMenus(); goto('/premium'); }}>
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v10H4V12" /><path d="M2 7h20v5H2z" /><path d="M12 22V7" /><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" /><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" /></svg>
+								<Icon name="gift" />
 								{$dict.sidebar.upgrade}
 							</button>
 							<button onclick={() => { closeAllMenus(); goto('/bantuan'); }}>
@@ -1023,17 +1031,17 @@
 				title={sidebarOpen ? $dict.chat.hideSidebar : $dict.chat.showSidebar}
 				onclick={() => (sidebarOpen = !sidebarOpen)}
 			>
-				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /></svg>
+				<Icon name="table-columns" />
 			</button>
 
 			{#if conversationId}
 				<div class="title-wrap">
 					<button class="title-btn" onclick={() => toggleMenu('title')}>
 						<span class="title-text">{currentTitle}</span>
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+						<Icon name="chevron-down" />
 					</button>
 					{#if openMenu === 'title'}
-						<div class="popover title-pop">
+						<div class="popover title-pop" transition:fade={{ duration: anim(120) }}>
 							<button onclick={() => currentConversation && copyConversationLink(currentConversation)}>
 								{copiedLink ? $dict.chat.linkCopied : $dict.chat.copyLink}
 							</button>
@@ -1050,10 +1058,10 @@
 				<div class="model-wrap">
 					<button class="model-btn" onclick={() => toggleMenu('model')}>
 						<span>{modelName(models.find((m) => m.id === model) ?? models[0] ?? { id: model } as Model)}</span>
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+						<Icon name="chevron-down" />
 					</button>
 					{#if openMenu === 'model'}
-						<div class="popover model-pop">
+						<div class="popover model-pop" transition:fade={{ duration: anim(120) }}>
 							{#each models as m (m.id)}
 								<button
 									class="model-item"
@@ -1069,7 +1077,7 @@
 									{#if m.status !== 'available'}
 										<span class="badge">{$dict.topbar.comingSoon}</span>
 									{:else if m.id === model}
-										<span aria-hidden="true">✓</span>
+										<Icon name="check" />
 									{/if}
 								</button>
 							{/each}
@@ -1090,7 +1098,9 @@
 
 		<div class="messages" bind:this={scrollBox}>
 			{#if loading}
-				<p class="muted center-col">{$dict.common.loading}</p>
+				<div class="center-col skeleton-wrap">
+					<Skeleton lines={4} />
+				</div>
 			{:else if messages.length === 0}
 				<div class="empty">
 					<h1>{greeting}</h1>
@@ -1104,7 +1114,7 @@
 										class="sugg-x"
 										aria-label={$dict.chat.dismissSuggestion}
 										title={$dict.chat.dismissSuggestion}
-										onclick={() => dismissSuggestion(s)}>×</button
+										onclick={() => dismissSuggestion(s)}><Icon name="xmark" /></button
 									>
 								</span>
 							{/each}
@@ -1113,10 +1123,10 @@
 								aria-label="…"
 								onclick={() => toggleMenu('more')}
 							>
-								<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+								<Icon name="ellipsis" />
 							</button>
 							{#if openMenu === 'more'}
-								<div class="popover more-pop">
+								<div class="popover more-pop" transition:fade={{ duration: anim(120) }}>
 									{#each $dict.chat.moreSuggestions as s (s)}
 										<button onclick={() => sendPrompt(s)}>{s}</button>
 									{/each}
@@ -1128,10 +1138,10 @@
 						</div>
 					{/if}
 					{#if capOpen}
-						<div class="caps-card">
+						<div class="caps-card" transition:fade={{ duration: anim(150) }}>
 							<div class="caps-head">
 								<strong>{$dict.chat.capabilitiesTitle}</strong>
-								<button class="icon-btn" aria-label={$dict.common.close} onclick={() => (capOpen = false)}>×</button>
+								<button class="icon-btn" aria-label={$dict.common.close} onclick={() => (capOpen = false)}><Icon name="xmark" /></button>
 							</div>
 							<ul>
 								<li><strong>{$dict.chat.cap1Title}</strong> — {$dict.chat.cap1Desc}</li>
@@ -1163,7 +1173,7 @@
 										title={$dict.chat.copyMessage}
 										onclick={() => copyMessage(i, m.content)}
 									>
-										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+										<Icon name="copy" />
 										<span>{copiedIndex === i ? $dict.common.copied : $dict.chat.copyMessage}</span>
 									</button>
 									<button
@@ -1171,7 +1181,7 @@
 										title={$dict.chat.share}
 										onclick={() => shareMessage(i, m.content)}
 									>
-										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" /></svg>
+										<Icon name="share-nodes" />
 										<span>{$dict.chat.share}</span>
 									</button>
 									<button
@@ -1180,7 +1190,7 @@
 										title={$dict.chat.good}
 										onclick={() => setFeedback(i, 'good')}
 									>
-										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z" /><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" /></svg>
+										<Icon name="thumbs-up" />
 										<span>{$dict.chat.good}</span>
 									</button>
 									<button
@@ -1189,7 +1199,7 @@
 										title={$dict.chat.bad}
 										onclick={() => setFeedback(i, 'bad')}
 									>
-										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H6.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z" /><path d="M17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" /></svg>
+										<Icon name="thumbs-down" />
 										<span>{$dict.chat.bad}</span>
 									</button>
 									<button
@@ -1197,7 +1207,7 @@
 										title={readingIndex === i ? $dict.chat.stopReading : $dict.chat.readAloud}
 										onclick={() => toggleReadAloud(i, m.content)}
 									>
-										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /></svg>
+										<Icon name="volume-high" />
 										<span>{readingIndex === i ? $dict.chat.stopReading : $dict.chat.readAloud}</span>
 									</button>
 									{#if i === messages.length - 1 && !streaming}
@@ -1206,7 +1216,7 @@
 											title={$dict.chat.regenerate}
 											onclick={regenerate}
 										>
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
+											<Icon name="rotate-right" />
 											<span>{$dict.chat.regenerate}</span>
 										</button>
 									{/if}
@@ -1255,6 +1265,7 @@
 		<div
 			bind:this={lightboxEl}
 			class="lightbox"
+			transition:fade={{ duration: anim(150) }}
 			role="dialog"
 			aria-label={lightbox.filename}
 			tabindex="0"
@@ -1274,7 +1285,7 @@
 				aria-label={$dict.common.close}
 				onclick={() => (lightbox = null)}
 			>
-				×
+				<Icon name="xmark" />
 			</button>
 		</div>
 	{/if}
@@ -1355,11 +1366,6 @@
 	.side-item:hover {
 		background: var(--sidebar-hover);
 	}
-	.side-item svg {
-		width: 1.15rem;
-		height: 1.15rem;
-		flex-shrink: 0;
-	}
 	.new-chat {
 		font-weight: 500;
 	}
@@ -1374,11 +1380,9 @@
 		border-radius: 999px;
 		padding: 0.35rem 0.75rem;
 	}
-	.search-box svg {
-		width: 1rem;
-		height: 1rem;
+	.search-box :global(.fa-icon) {
+		font-size: 1rem;
 		color: var(--muted);
-		flex-shrink: 0;
 	}
 	.search-box input {
 		border: none;
@@ -1449,10 +1453,6 @@
 		background: var(--surface);
 		color: var(--text);
 	}
-	.mini-btn svg {
-		width: 1rem;
-		height: 1rem;
-	}
 
 	.side-bottom {
 		display: flex;
@@ -1510,10 +1510,6 @@
 	.upgrade-pill:hover {
 		opacity: 0.85;
 		text-decoration: none;
-	}
-	.upgrade-pill svg {
-		width: 1.05rem;
-		height: 1.05rem;
 	}
 	.profile-wrap {
 		position: relative;
@@ -1591,11 +1587,6 @@
 	}
 	.popover button.link-blue {
 		color: var(--link);
-	}
-	.popover button svg {
-		width: 1rem;
-		height: 1rem;
-		flex-shrink: 0;
 	}
 	.profile-pop {
 		bottom: calc(100% + 8px);
@@ -1683,12 +1674,10 @@
 	.model-btn:hover {
 		background: var(--sidebar-hover);
 	}
-	.title-btn svg,
-	.model-btn svg {
-		width: 1rem;
-		height: 1rem;
+	.title-btn :global(.fa-icon),
+	.model-btn :global(.fa-icon) {
+		font-size: 1rem;
 		color: var(--muted);
-		flex-shrink: 0;
 	}
 	.title-text {
 		white-space: nowrap;
@@ -1722,6 +1711,11 @@
 	}
 	.center-col {
 		margin: auto;
+	}
+	.skeleton-wrap {
+		width: 100%;
+		max-width: 768px;
+		padding: 1rem;
 	}
 	.msg-col {
 		width: 100%;
@@ -1791,10 +1785,6 @@
 		background: var(--bg-2);
 		color: var(--muted);
 		flex-shrink: 0;
-	}
-	.chip-file-icon svg {
-		width: 1.2rem;
-		height: 1.2rem;
 	}
 	.chip-meta {
 		display: flex;
@@ -1884,10 +1874,6 @@
 		flex-shrink: 0;
 		color: var(--muted);
 	}
-	.att-file-icon svg {
-		width: 1.4rem;
-		height: 1.4rem;
-	}
 	.att-file-meta {
 		display: flex;
 		flex-direction: column;
@@ -1914,7 +1900,10 @@
 		justify-content: center;
 		gap: 0.75rem;
 		padding: 1rem;
-		background: rgba(0, 0, 0, 0.85);
+		/* Kaca gelap: konten di belakang ikut ter-blur, bukan hitam solid. */
+		background: rgba(0, 0, 0, 0.55);
+		-webkit-backdrop-filter: blur(12px) saturate(1.2);
+		backdrop-filter: blur(12px) saturate(1.2);
 		cursor: zoom-out;
 	}
 	.lightbox img {
@@ -1932,10 +1921,18 @@
 		position: absolute;
 		top: 0.75rem;
 		right: 1rem;
-		border: none;
-		background: none;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 2.5rem;
+		height: 2.5rem;
+		border-radius: 999px;
+		border: 1px solid rgba(255, 255, 255, 0.35);
+		background: rgba(255, 255, 255, 0.18);
+		-webkit-backdrop-filter: blur(8px);
+		backdrop-filter: blur(8px);
 		color: #fff;
-		font-size: 2rem;
+		font-size: 1rem;
 		line-height: 1;
 		cursor: pointer;
 	}
@@ -1964,10 +1961,6 @@
 	}
 	.action-btn.active {
 		color: var(--link);
-	}
-	.action-btn svg {
-		width: 1rem;
-		height: 1rem;
 	}
 
 	/* ---------- Indikator mengetik (3 titik memantul + teks shimmer) ---------- */
@@ -2142,10 +2135,6 @@
 		background: var(--sidebar-hover);
 		color: var(--text);
 	}
-	.sugg-more svg {
-		width: 1.05rem;
-		height: 1.05rem;
-	}
 	.caps-card {
 		background: var(--glass-bg);
 		-webkit-backdrop-filter: var(--glass-blur);
@@ -2239,10 +2228,6 @@
 		background: var(--sidebar-hover);
 		color: var(--muted);
 		opacity: 1;
-	}
-	.send-btn svg {
-		width: 1.15rem;
-		height: 1.15rem;
 	}
 	.footer {
 		text-align: center;

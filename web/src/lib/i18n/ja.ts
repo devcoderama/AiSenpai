@@ -8,7 +8,7 @@ export const ja: Dict = {
 		cancel: 'キャンセル',
 		close: '閉じる',
 		copy: 'コピー',
-		copied: 'コピーしました ✓',
+		copied: 'コピーしました',
 		delete: '削除',
 		back: '戻る',
 		login: 'ログイン',
