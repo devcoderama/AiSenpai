@@ -444,6 +444,112 @@ export async function removeUserCookie(
 	return apiAuth(`/api/admin/users/${id}/cookies/${cookieId}`, { method: 'DELETE' });
 }
 
+// ---- Paket langganan + metode pembayaran (admin) ----
+
+export interface PlanAdmin {
+	slug: string;
+	display_name: string;
+	description: string | null;
+	features: string[];
+	weekly_token_limit: number | null;
+	price_idr: number;
+	original_price_idr: number;
+	discount_percent: number;
+	duration_days: number;
+	max_message_chars: number | null;
+	max_messages_per_conversation: number | null;
+	is_highlighted: boolean;
+	is_active: boolean;
+	sort_order: number;
+}
+
+export interface PlanCreateBody {
+	slug: string;
+	display_name: string;
+	description?: string;
+	features?: string[];
+	weekly_token_limit: number | null;
+	price_idr: number;
+	original_price_idr: number;
+	discount_percent: number;
+	duration_days: number;
+	max_message_chars: number | null;
+	max_messages_per_conversation: number | null;
+	is_highlighted?: boolean;
+	is_active?: boolean;
+	sort_order?: number;
+}
+
+export type PlanUpdateBody = Partial<Omit<PlanCreateBody, 'slug'>>;
+
+export async function fetchAdminPlans(): Promise<{ plans: PlanAdmin[] }> {
+	return apiAuth('/api/admin/plans');
+}
+
+export async function createPlan(body: PlanCreateBody): Promise<{ plan: PlanAdmin }> {
+	return apiAuth('/api/admin/plans', { method: 'POST', body });
+}
+
+export async function updatePlan(
+	slug: string,
+	body: PlanUpdateBody
+): Promise<{ plan: PlanAdmin }> {
+	return apiAuth(`/api/admin/plans/${encodeURIComponent(slug)}`, { method: 'PATCH', body });
+}
+
+export async function deletePlan(slug: string): Promise<{ deleted: boolean }> {
+	return apiAuth(`/api/admin/plans/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+}
+
+export type PaymentMethodCategory =
+	| 'qris'
+	| 'ewallet'
+	| 'virtual_account'
+	| 'pulsa'
+	| 'retail';
+
+export interface PaymentMethodAdmin {
+	code: string;
+	label: string;
+	category: PaymentMethodCategory;
+	is_active: boolean;
+	sort_order: number;
+}
+
+export interface PaymentMethodCreateBody {
+	code: string;
+	label: string;
+	category: PaymentMethodCategory;
+	is_active?: boolean;
+	sort_order?: number;
+}
+
+export type PaymentMethodUpdateBody = Partial<
+	Omit<PaymentMethodCreateBody, 'code'>
+>;
+
+export async function fetchAdminPaymentMethods(): Promise<{
+	methods: PaymentMethodAdmin[];
+}> {
+	return apiAuth('/api/admin/payment-methods');
+}
+
+export async function createPaymentMethod(
+	body: PaymentMethodCreateBody
+): Promise<{ method: PaymentMethodAdmin }> {
+	return apiAuth('/api/admin/payment-methods', { method: 'POST', body });
+}
+
+export async function updatePaymentMethod(
+	code: string,
+	body: PaymentMethodUpdateBody
+): Promise<{ method: PaymentMethodAdmin }> {
+	return apiAuth(`/api/admin/payment-methods/${encodeURIComponent(code)}`, {
+		method: 'PATCH',
+		body
+	});
+}
+
 // Locale tampilan mengikuti preferensi bahasa dashboard ("aisenpai-lang").
 // Guard localStorage: fungsi ini bisa dipanggil saat SSR.
 function adminLocale(): 'id-ID' | 'en-US' {

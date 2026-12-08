@@ -101,6 +101,8 @@
 		{ id: 'dashboard', href: '/', label: $dict.nav.dashboard, icon: 'table-cells-large' },
 		{ id: 'users', href: '/pengguna', label: $dict.nav.users, icon: 'users' },
 		{ id: 'payments', href: '/pembayaran', label: $dict.nav.payments, icon: 'credit-card' },
+		{ id: 'plans', href: '/paket', label: $dict.nav.plans, icon: 'tag' },
+		{ id: 'methods', href: '/metode', label: $dict.nav.methods, icon: 'wallet' },
 		{ id: 'cookies', href: '/cookie', label: $dict.nav.cookies, icon: 'key' },
 		{ id: 'audit', href: '/audit', label: $dict.nav.audit, icon: 'list' }
 	]);

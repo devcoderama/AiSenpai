@@ -10,7 +10,8 @@
 -- Di produksi, file ini DIPECah menjadi migrasi bernomor di
 -- backend/migrations/ (0001_init.sql = isi file ini s.d. audit_logs;
 -- 0002_native_upstream.sql = bagian Modul 10 di akhir file ini;
--- 0003_cookie_rotation.sql = kolom rotasi/expiry di upstream_cookies).
+-- 0003_cookie_rotation.sql = kolom rotasi/expiry di upstream_cookies;
+-- 0007_plans_methods_polling.sql = kolom baru plans + payment_methods).
 -- Jangan jalankan schema.sql dua kali ke database yang sama — semua
 -- CREATE memakai IF NOT EXISTS / ON CONFLICT DO NOTHING agar aman
 -- diulang, tapi migrasi tetap sumber kebenaran untuk perubahan
@@ -217,6 +218,11 @@ ON CONFLICT (slug) DO NOTHING;
 CREATE TABLE IF NOT EXISTS plans (
   slug               TEXT PRIMARY KEY,
   display_name       TEXT NOT NULL,
+  -- Kolom tampilan halaman premium (migrasi 0007, 8 Des 2026).
+  description        TEXT,
+  features           TEXT[] NOT NULL DEFAULT '{}',
+  is_highlighted     BOOLEAN NOT NULL DEFAULT FALSE,
+  sort_order         INT NOT NULL DEFAULT 0,
   weekly_token_limit BIGINT, -- NULL = unlimited
   price_idr          BIGINT NOT NULL DEFAULT 0, -- harga bayar (setelah diskon)
   original_price_idr BIGINT NOT NULL DEFAULT 0, -- harga coret sebelum diskon
@@ -242,21 +248,58 @@ CREATE TRIGGER trg_plans_updated_at
 -- HARGA VIP (diputuskan Rams 8 Des 00:34 WIB): Rp50.000 diskon 50% -> bayar Rp25.000 / 30 hari.
 -- Free: 4.000 karakter per pesan, max 50 pesan per conversation (angka "normal").
 -- VIP: tanpa batas panjang chat di sisi kita (NULL) — batasnya hanya dari upstream muse2api.
-INSERT INTO plans (slug, display_name, weekly_token_limit, price_idr, original_price_idr, discount_percent, duration_days, max_message_chars, max_messages_per_conversation)
+INSERT INTO plans (slug, display_name, description, features, weekly_token_limit, price_idr, original_price_idr, discount_percent, duration_days, max_message_chars, max_messages_per_conversation, is_highlighted, sort_order)
 VALUES
-  ('free', 'Free', 50000000, 0, 0, 0, 30, 4000, 50),
-  ('vip',  'VIP',  500000000, 25000, 50000, 50, 30, NULL, NULL)
+  ('free', 'Free', NULL, '{}', 50000000, 0, 0, 0, 30, 4000, 50, FALSE, 0),
+  ('vip',  'VIP', 'Langganan VIP: 500 juta token per minggu, tanpa batas panjang chat, berlaku 30 hari.',
+   ARRAY['500 juta token per minggu', 'Tanpa batas 4.000 karakter per pesan', 'Tanpa batas 50 pesan per conversation'],
+   500000000, 25000, 50000, 50, 30, NULL, NULL, TRUE, 1)
 ON CONFLICT (slug) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- payment_methods — metode pembayaran yang diizinkan (migrasi 0007).
+-- Channel `POST /api/payments/create` HARUS ada di sini dan is_active —
+-- bukan konstanta Rust lagi. Kategori 'pulsa' hanya di CHECK; TIDAK ada
+-- channel pulsa yang di-seed (kode Tokopay pulsa belum terverifikasi).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS payment_methods (
+  code       TEXT PRIMARY KEY,
+  label      TEXT NOT NULL,
+  category   TEXT NOT NULL CHECK (category IN ('qris', 'ewallet', 'virtual_account', 'pulsa', 'retail')),
+  is_active  BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_payment_methods_updated_at ON payment_methods;
+CREATE TRIGGER trg_payment_methods_updated_at
+  BEFORE UPDATE ON payment_methods FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+INSERT INTO payment_methods (code, label, category, sort_order) VALUES
+  ('QRIS',      'QRIS',      'qris',            1),
+  ('DANA',      'DANA',      'ewallet',         2),
+  ('GOPAY',     'GOPAY',     'ewallet',         3),
+  ('SHOPEEPAY', 'SHOPEEPAY', 'ewallet',         4),
+  ('BRIVA',     'BRIVA',     'virtual_account', 5),
+  ('BCAVA',     'BCAVA',     'virtual_account', 6),
+  ('BNIVA',     'BNIVA',     'virtual_account', 7),
+  ('MANDIRIVA', 'MANDIRIVA', 'virtual_account', 8),
+  ('ALFAMART',  'ALFAMART',  'retail',          9),
+  ('INDOMARET', 'INDOMARET', 'retail',         10)
+ON CONFLICT (code) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
 -- payments — order Tokopay.
 -- reference: unik, dibuat backend, format 'AIS-<tanggal>-<acak>'.
---            Dipakai sebagai ref_id Tokopay + kunci idempotensi webhook.
+--            Dipakai sebagai ref_id Tokopay (id payment tanpa tanda hubung).
 -- tokopay_trx_id: dari Tokopay, unik bila sudah ada (NULL saat pending).
--- raw_callback: payload webhook mentah (JSONB) untuk audit/rekonsiliasi.
--- ATURAN: status hanya boleh jadi 'paid' lewat webhook terverifikasi
--- ATAU cek-ulang status ke Tokopay dari server. Jangan pernah aktifkan
--- VIP dari redirect browser / parameter URL.
+-- raw_callback: payload webhook mentah (JSONB) untuk audit/rekonsiliasi —
+--            TIDAK dipakai lagi sejak webhook dihapus (migrasi 0007);
+--            kolom dibiarkan untuk jejak lama.
+-- ATURAN: status hanya boleh jadi 'paid' lewat poller 1 menit
+-- (services/payment_poller.rs) ATAU cek-ulang status ke Tokopay dari
+-- server (tombol "Cek Pembayaran"). Jangan pernah aktifkan VIP dari
+-- redirect browser / parameter URL.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS payments (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -465,42 +508,11 @@ CREATE TABLE IF NOT EXISTS guest_limits (
 --   DELETE FROM guest_limits WHERE window_start < now() - interval '1 day';
 
 -- ---------------------------------------------------------------------------
--- cookie_guest_seen — jejak ANONIM pemakai cookie (migrasi 0006, chat
--- tamu ephemeral). HANYA hash SHA-256 device tamu + pertama/terakhir
--- terlihat + jumlah chat — tanpa IP mentah, email, isi pesan/file/thread.
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS cookie_guest_seen (
-  cookie_id         UUID NOT NULL REFERENCES upstream_cookies (id) ON DELETE CASCADE,
-  guest_device_hash CHAR(64) NOT NULL,
-  first_seen        TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_seen         TIMESTAMPTZ NOT NULL DEFAULT now(),
-  chat_count        INT NOT NULL DEFAULT 1 CHECK (chat_count >= 1),
-  PRIMARY KEY (cookie_id, guest_device_hash)
-);
-CREATE INDEX IF NOT EXISTS idx_cookie_guest_seen_cookie
-  ON cookie_guest_seen (cookie_id, last_seen DESC);
-
--- ---------------------------------------------------------------------------
--- guest_ephemeral_sessions — sesi ephemeral yang sudah memakan 1 jatah
--- tamu (migrasi 0006). Satu sesi = satu chat; turn lanjutan dalam sesi
--- yang sama tidak memakan jatah lagi. Hanya metadata jatah, tanpa isi.
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS guest_ephemeral_sessions (
-  session_id   TEXT NOT NULL,
-  ip_hash      CHAR(64) NOT NULL,
-  device_id    TEXT NOT NULL,
-  window_start TIMESTAMPTZ NOT NULL,
-  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (session_id, window_start)
-);
-CREATE INDEX IF NOT EXISTS idx_guest_ephemeral_sessions_window
-  ON guest_ephemeral_sessions (window_start);
-
--- ---------------------------------------------------------------------------
--- webhook_events — idempotensi webhook Tokopay.
--- event_id = reference + status dari Tokopay (atau trx_id). INSERT dengan
--- ON CONFLICT DO NOTHING; bila baris sudah ada, webhook itu duplikat —
--- jangan proses aktivasi kedua kalinya.
+-- webhook_events — idempotensi webhook Tokopay (LEGACY).
+-- Webhook DIHAPUS 8 Des 2026 (migrasi 0007, polling 1 menit gantinya).
+-- Tabel DIBIARKAN di DB — tidak dipakai lagi, jangan hapus (jejak audit
+-- lama). Dulu: event_id = reference + status; INSERT ON CONFLICT
+-- DO NOTHING; baris yang sudah ada = webhook duplikat.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS webhook_events (
   event_id   TEXT PRIMARY KEY,
@@ -573,6 +585,42 @@ CREATE INDEX IF NOT EXISTS idx_upstream_cookies_expires_at
 DROP TRIGGER IF EXISTS trg_upstream_cookies_updated_at ON upstream_cookies;
 CREATE TRIGGER trg_upstream_cookies_updated_at
   BEFORE UPDATE ON upstream_cookies FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ---------------------------------------------------------------------------
+-- cookie_guest_seen — jejak ANONIM pemakai cookie (migrasi 0006, chat
+-- tamu ephemeral). HANYA hash SHA-256 device tamu + pertama/terakhir
+-- terlihat + jumlah chat — tanpa IP mentah, email, isi pesan/file/thread.
+-- (DIPINDAH ke sini 8 Des 2026: blok ini tadinya SEBELUM upstream_cookies
+-- dan schema.sql GAGAL di fresh install — "relation upstream_cookies
+-- does not exist". Tabel ini REFERENCES upstream_cookies, jadi harus
+-- dibuat sesudahnya.)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cookie_guest_seen (
+  cookie_id         UUID NOT NULL REFERENCES upstream_cookies (id) ON DELETE CASCADE,
+  guest_device_hash CHAR(64) NOT NULL,
+  first_seen        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  chat_count        INT NOT NULL DEFAULT 1 CHECK (chat_count >= 1),
+  PRIMARY KEY (cookie_id, guest_device_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_cookie_guest_seen_cookie
+  ON cookie_guest_seen (cookie_id, last_seen DESC);
+
+-- ---------------------------------------------------------------------------
+-- guest_ephemeral_sessions — sesi ephemeral yang sudah memakan 1 jatah
+-- tamu (migrasi 0006). Satu sesi = satu chat; turn lanjutan dalam sesi
+-- yang sama tidak memakan jatah lagi. Hanya metadata jatah, tanpa isi.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS guest_ephemeral_sessions (
+  session_id   TEXT NOT NULL,
+  ip_hash      CHAR(64) NOT NULL,
+  device_id    TEXT NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_guest_ephemeral_sessions_window
+  ON guest_ephemeral_sessions (window_start);
 
 CREATE TABLE IF NOT EXISTS user_cookie_assignments (
   user_id    UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,

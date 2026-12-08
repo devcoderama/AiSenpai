@@ -1,36 +1,27 @@
 <script lang="ts">
-	// Halaman Premium — logika pembayaran SAMA seperti sebelumnya
-	// (create/check/list, QR/VA/pay URL, riwayat); hanya tampilan yang
-	// dibuat bersih ala ChatGPT + string lewat i18n.
+	// Halaman Premium — daftar paket dari server (GET /api/plans), BUKAN
+	// hardcode. Checkout dipindah ke /bayar; halaman ini hanya memilih
+	// paket + menampilkan riwayat pembayaran (klik baris -> /pembayaran/<id>).
 	import Icon from '$lib/Icon.svelte';
+	import Skeleton from '$lib/Skeleton.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import {
-		ApiError,
-		PAYMENT_CHANNELS,
-		checkPayment,
-		createPayment,
+		fetchPlans,
 		formatRupiah,
 		getStoredUser,
 		isLoggedIn,
 		listMyPayments,
 		type Payment,
-		type PaymentCreateResult
+		type Plan
 	} from '$lib/api';
-	import { dict, fmtDate, fmtDateTime } from '$lib/i18n';
-
-	const PRICE = 25000;
-	const ORIGINAL = 50000;
+	import { dict, fmtDate, fmtNum } from '$lib/i18n';
 
 	let user = $state(getStoredUser());
-	let channel = $state<string>('QRIS');
-	let creating = $state(false);
-	let error = $state('');
-	let checkout = $state<PaymentCreateResult | null>(null);
-	let checking = $state(false);
-	let checkResult = $state('');
+	let plans = $state<Plan[]>([]);
 	let payments = $state<Payment[]>([]);
 	let loading = $state(true);
+	let error = $state('');
 
 	onMount(async () => {
 		if (!isLoggedIn()) {
@@ -38,49 +29,23 @@
 			return;
 		}
 		try {
-			payments = await listMyPayments();
+			const [p, pay] = await Promise.all([
+				fetchPlans(),
+				listMyPayments().catch(() => [] as Payment[])
+			]);
+			plans = p;
+			payments = pay;
 		} catch {
-			payments = [];
+			error = $dict.premium.loadError;
 		} finally {
 			loading = false;
 		}
 	});
 
-	async function handleCreate() {
-		creating = true;
-		error = '';
-		checkResult = '';
-		checkout = null;
-		try {
-			checkout = await createPayment(channel);
-			payments = await listMyPayments();
-		} catch (e) {
-			error = e instanceof ApiError ? e.message : $dict.premium.createError;
-		} finally {
-			creating = false;
-		}
-	}
-
-	async function handleCheck() {
-		if (!checkout) return;
-		checking = true;
-		checkResult = '';
-		try {
-			const res = await checkPayment(checkout.payment_id);
-			const status = res.payment.status;
-			if (status === 'paid') {
-				checkResult = $dict.premium.paidMsg;
-				checkout = { ...checkout, status: 'paid' };
-				if (user) user = { ...user, role: 'vip' };
-			} else {
-				checkResult = $dict.premium.stillPending(status, res.gateway_status ?? '-');
-			}
-			payments = await listMyPayments();
-		} catch (e) {
-			checkResult = e instanceof ApiError ? e.message : $dict.premium.checkError;
-		} finally {
-			checking = false;
-		}
+	function tokenLabel(plan: Plan): string {
+		return plan.weekly_token_limit === null
+			? $dict.premium.unlimited
+			: $dict.premium.tokenLimit(fmtNum(plan.weekly_token_limit));
 	}
 </script>
 
@@ -98,96 +63,60 @@
 		<p class="success">{$dict.premium.alreadyAdmin}</p>
 	{/if}
 
-	<section class="card price-card">
-		<h2>{$dict.premium.vipTitle}</h2>
-		<p class="price">
-			<s class="muted">{formatRupiah(ORIGINAL)}</s>
-			<strong>{formatRupiah(PRICE)}</strong>
-			<span class="badge vip">{$dict.premium.discount}</span>
-		</p>
-		<ul>
-			<li>{$dict.premium.feat1}</li>
-			<li>{$dict.premium.feat2}</li>
-			<li>{$dict.premium.feat3}</li>
-		</ul>
-		<p class="small muted">{$dict.premium.priceNote}</p>
-	</section>
-
-	{#if error}
+	{#if loading}
+		<Skeleton lines={5} />
+	{:else if error}
 		<p class="error">{error}</p>
-	{/if}
-
-	{#if !checkout}
-		<section class="card">
-			<h2>{$dict.premium.chooseMethod}</h2>
-			<div class="channels">
-				{#each PAYMENT_CHANNELS as ch}
-					<button
-						class="channel"
-						class:selected={channel === ch}
-						onclick={() => (channel = ch)}
-						type="button">{ch}</button
-					>
-				{/each}
-			</div>
-			<button class="btn" onclick={handleCreate} disabled={creating || user?.role === 'admin'}>
-				{creating
-					? $dict.premium.creatingOrder
-					: $dict.premium.payButton(formatRupiah(PRICE), channel)}
-			</button>
-		</section>
+	{:else if plans.length === 0}
+		<p class="muted">{$dict.premium.loadEmpty}</p>
 	{:else}
-		<section class="card">
-			<h2>{$dict.premium.checkoutTitle}</h2>
-			<p>
-				{$dict.premium.reference}: <code>{checkout.reference}</code><br />
-				{$dict.premium.amount}: <b>{formatRupiah(checkout.amount_idr)}</b> via {checkout.channel}<br />
-				{$dict.premium.status}: <b>{checkout.status}</b>
-			</p>
-			{#if checkout.qr_url}
-				<p>{$dict.premium.scanQr}</p>
-				<!-- Bila QR gagal dimuat (mis. link dummy saat tes), sembunyikan
-				     gambarnya — link bayar di bawah tetap bisa dipakai. -->
-				<img
-					class="qr"
-					src={checkout.qr_url}
-					alt="QR pembayaran"
-					onerror={(e) => {
-						(e.currentTarget as HTMLImageElement).style.display = 'none';
-					}}
-				/>
-			{/if}
-			{#if checkout.va_number}
-				<p>{$dict.premium.vaNumber}: <code>{checkout.va_number}</code></p>
-			{/if}
-			{#if checkout.checkout_url}
-				<p>
-					<a class="btn" href={checkout.checkout_url} target="_blank" rel="noreferrer"
-						>{$dict.premium.openPayPage} <Icon name="arrow-right" /></a
-					>
-				</p>
-			{/if}
-			{#if checkout.expires_at}
-				<p class="small muted">
-					{$dict.premium.validUntil}: {fmtDateTime(checkout.expires_at)}
-				</p>
-			{/if}
-			<div class="actions">
-				<button class="btn" onclick={handleCheck} disabled={checking}>
-					{checking ? $dict.premium.checking : $dict.premium.checkPayment}
-				</button>
-				<button
-					class="btn btn-ghost"
-					onclick={() => {
-						checkout = null;
-						checkResult = '';
-					}}>{$dict.premium.newOrder}</button
-				>
-			</div>
-			{#if checkResult}
-				<p class={checkout.status === 'paid' ? 'success' : 'error'}>{checkResult}</p>
-			{/if}
-		</section>
+		<div class="plans">
+			{#each plans as plan (plan.slug)}
+				<section class="card plan-card" class:highlight={plan.is_highlighted}>
+					{#if plan.is_highlighted}
+						<span class="badge vip highlight-badge">
+							<Icon name="crown" /> {$dict.premium.highlighted}
+						</span>
+					{/if}
+					<h2>{plan.display_name}</h2>
+					{#if plan.description}
+						<p class="muted">{plan.description}</p>
+					{/if}
+					<p class="price">
+						{#if plan.original_price_idr > plan.price_idr}
+							<s class="muted">{formatRupiah(plan.original_price_idr)}</s>
+						{/if}
+						<strong>{formatRupiah(plan.price_idr)}</strong>
+						{#if plan.discount_percent > 0}
+							<span class="badge vip">{$dict.premium.discount(plan.discount_percent)}</span>
+						{/if}
+					</p>
+					<p class="small muted">
+						{$dict.premium.durationDays(plan.duration_days)} · {tokenLabel(plan)}
+					</p>
+					{#if plan.features.length > 0}
+						<ul>
+							{#each plan.features as feat (feat)}
+								<li><Icon name="check" /> {feat}</li>
+							{/each}
+						</ul>
+					{/if}
+					{#if plan.price_idr > 0}
+						<button
+							class="btn"
+							onclick={() => goto(`/bayar?plan=${encodeURIComponent(plan.slug)}`)}
+							disabled={user?.role === 'admin'}
+						>
+							{$dict.premium.subscribe}
+						</button>
+					{:else}
+						<p class="small muted">
+							<Icon name="circle-check" /> {$dict.premium.currentPlan}
+						</p>
+					{/if}
+				</section>
+			{/each}
+		</div>
 	{/if}
 
 	{#if !loading && payments.length > 0}
@@ -205,7 +134,10 @@
 				</thead>
 				<tbody>
 					{#each payments as p (p.id)}
-						<tr>
+						<tr
+							class="clickable"
+							onclick={() => goto(`/pembayaran/${encodeURIComponent(p.id)}`)}
+						>
 							<td><code>{p.reference}</code></td>
 							<td>{p.channel}</td>
 							<td>{formatRupiah(p.amount_idr)}</td>
@@ -230,6 +162,33 @@
 		font-size: 1.6rem;
 		margin: 0;
 	}
+	.plans {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+	}
+	.plan-card {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+	.plan-card.highlight {
+		border-color: var(--text);
+		border-width: 2px;
+	}
+	.highlight-badge {
+		align-self: flex-start;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+	.plan-card h2 {
+		margin: 0;
+	}
+	.plan-card p {
+		margin: 0;
+	}
 	.price {
 		font-size: 1.6rem;
 	}
@@ -237,42 +196,14 @@
 		font-size: 1.1rem;
 		margin-right: 0.5rem;
 	}
-	.price-card ul {
+	.plan-card ul {
 		color: var(--muted);
-		padding-left: 1.2rem;
-	}
-	.channels {
+		padding-left: 0;
+		list-style: none;
+		margin: 0.25rem 0;
 		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-		margin: 1rem 0;
-	}
-	.channel {
-		border: 1px solid var(--glass-border);
-		border-radius: 999px;
-		padding: 0.5rem 1rem;
-		background: var(--glass-bg);
-		-webkit-backdrop-filter: var(--glass-blur);
-		backdrop-filter: var(--glass-blur);
-		font-weight: 600;
-	}
-	.channel.selected {
-		border-color: var(--text);
-		background: var(--sidebar-hover);
-		color: var(--text);
-	}
-	.qr {
-		max-width: 260px;
-		width: 100%;
-		background: #fff;
-		padding: 0.5rem;
-		border-radius: 8px;
-	}
-	.actions {
-		display: flex;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-		margin-top: 1rem;
+		flex-direction: column;
+		gap: 0.35rem;
 	}
 	.pay-table {
 		width: 100%;
@@ -284,6 +215,12 @@
 		text-align: left;
 		padding: 0.5rem;
 		border-bottom: 1px solid var(--border);
+	}
+	.pay-table tr.clickable {
+		cursor: pointer;
+	}
+	.pay-table tr.clickable:hover td {
+		background: var(--sidebar-hover);
 	}
 	@media (max-width: 640px) {
 		.pay-table th:nth-child(5),

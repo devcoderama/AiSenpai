@@ -6,58 +6,18 @@
 //   {"error_msg":"JSON not valid"} untuk merchant ini, terverifikasi
 //   dari VM agen + VPS yang sudah di-whitelist).
 // - Cek status: GET {base}/v1/check-order?merchant_id&secret&trx_id|ref_id
-// - Signature: md5(merchant_id:secret:reff_id), diverifikasi callback
-//   secara waktu-konstan. Status lunas: "Success" atau "Completed".
+// - Status lunas: "Success" atau "Completed".
 // - reff_id = id payment kita TANPA tanda hubung (32 karakter hex).
 // Harga TIDAK PERNAH dari client — dari tabel plans (lihat billing.rs).
-
-use uuid::Uuid;
-
-/// md5 hex dari "merchant_id:secret:reff_id".
-pub fn signature(merchant_id: &str, secret: &str, reff_id: &str) -> String {
-    let digest = md5::compute(format!("{merchant_id}:{secret}:{reff_id}").as_bytes());
-    format!("{digest:x}")
-}
-
-/// Bandingkan dua string dalam waktu konstan (anti timing attack).
-/// Dipakai untuk signature callback — JANGAN pakai `==` biasa.
-pub fn constant_time_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Verifikasi signature callback Tokopay.
-pub fn verify_callback(merchant_id: &str, secret: &str, reff_id: &str, given: &str) -> bool {
-    constant_time_eq(&signature(merchant_id, secret, reff_id), given)
-}
+//
+// Webhook DIHAPUS 8 Des 2026 (migrasi 0007, polling 1 menit gantinya):
+// fungsi verifikasi signature callback (signature / constant_time_eq /
+// verify_callback) dan reff_to_uuid ikut dihapus — tidak ada lagi
+// pemakainya di backend.
 
 /// Status Tokopay yang dianggap lunas.
 pub fn is_paid(status: &str) -> bool {
     status == "Success" || status == "Completed"
-}
-
-/// Ubah reff_id (32 hex, tanpa tanda hubung) kembali menjadi UUID.
-/// None bila formatnya asing — webhook dengan reff asing diabaikan
-/// (tapi tetap dibalas {"status":true} supaya Tokopay berhenti retry).
-pub fn reff_to_uuid(reff: &str) -> Option<Uuid> {
-    if reff.len() != 32 || !reff.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let dashed = format!(
-        "{}-{}-{}-{}-{}",
-        &reff[0..8],
-        &reff[8..12],
-        &reff[12..16],
-        &reff[16..20],
-        &reff[20..32]
-    );
-    Uuid::parse_str(&dashed).ok()
 }
 
 /// Hasil buat order yang berguna untuk client (QR/VA/link bayar).

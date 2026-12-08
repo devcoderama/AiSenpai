@@ -2,7 +2,7 @@
 // Modul 1: /healthz + GET /api/models + GET /v1/models.
 // Modul 2: POST /api/auth/* (email OTP, refresh, logout, migrate-guest).
 // Modul 5: /api/keys (buat/daftar/cabut API key) + POST /v1/chat/completions.
-// Modul 7: /api/payments/* (Tokopay) + webhook.
+// Modul 7: /api/payments/* (Tokopay) + poller 1 menit (webhook dihapus 8 Des 2026).
 // Modul 8: /api/admin/* (role admin saja) + audit log.
 // Route lain (chat/keys/admin) masih kerangka TODO.
 
@@ -19,6 +19,7 @@ use crate::config::Config;
 use crate::services::upstream::UpstreamClient;
 
 pub mod admin;
+pub mod admin_plans;
 pub mod auth;
 pub mod chat;
 pub mod keys;
@@ -83,9 +84,29 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/payments", get(payments::list_payments))
         .route("/api/payments/{id}", get(payments::get_payment))
         .route("/api/payments/{id}/check", post(payments::check_payment))
+        // Paket + metode pembayaran publik (migrasi 0007, tanpa auth admin).
+        .route("/api/plans", get(admin_plans::list_plans_public))
         .route(
-            "/api/payments/webhook/tokopay",
-            post(payments::tokopay_webhook),
+            "/api/payment-methods",
+            get(admin_plans::list_payment_methods_public),
+        )
+        // Admin: CRUD paket + metode pembayaran (migrasi 0007).
+        .route(
+            "/api/admin/plans",
+            get(admin_plans::list_plans).post(admin_plans::create_plan),
+        )
+        .route(
+            "/api/admin/plans/{slug}",
+            axum::routing::patch(admin_plans::patch_plan)
+                .delete(admin_plans::delete_plan),
+        )
+        .route(
+            "/api/admin/payment-methods",
+            get(admin_plans::list_payment_methods).post(admin_plans::create_payment_method),
+        )
+        .route(
+            "/api/admin/payment-methods/{code}",
+            axum::routing::patch(admin_plans::patch_payment_method),
         )
         .route("/api/admin/users", get(admin::list_users))
         .route("/api/admin/users/{id}/role", post(admin::change_role))

@@ -443,19 +443,32 @@ yang mem-probe satu model, mis. 9Router saat import provider). Model
 > ✅ TERIMPLEMENTASI (Modul 7, 8 Des 01:37 WIB, dites live end-to-end
 > lawan Tokopay dummy). Tokopay ASLI belum dites — butuh merchant ID
 > + secret di env VPS.
+>
+> Perubahan 8 Des 2026 (migrasi 0007): **webhook Tokopay DIHAPUS**,
+> diganti **poller 1 menit** (cek status `pending` ke Tokopay tiap
+> 60 detik dari server). URL callback di merchant Tokopay boleh
+> dikosongkan. VIP aktif hanya lewat poller + tombol "Cek Pembayaran"
+> (keduanya memakai `recheck_and_activate` yang sama).
+
+### `GET /api/plans` (publik) — daftar paket aktif
+`{"plans":[{"slug":"vip","display_name":"VIP","description":"...","features":["500 juta token per minggu",...],"weekly_token_limit":500000000,"price_idr":25000,"original_price_idr":50000,"discount_percent":50,"duration_days":30,"max_message_chars":null,"max_messages_per_conversation":null,"is_highlighted":true,"is_active":true,"sort_order":1}]}` — urut `sort_order`, `slug`. Dipakai halaman premium.
+
+### `GET /api/payment-methods` (publik) — daftar metode aktif
+`{"methods":[{"code":"QRIS","label":"QRIS","category":"qris","is_active":true,"sort_order":1}]}` — urut `sort_order`, `code`. Dipakai checkout.
 
 ### `POST /api/payments/create`
-Request: `{"plan":"vip","channel":"QRIS"}` — harga diambil server
-dari tabel `plans`. Response:
-`{"payment_id":"...","reference":"AIS-20261208-XXXX","amount_idr":25000,"channel":"QRIS","checkout_url":"...","qr_url":"...","va_number":null,"expires_at":"..."}`.
+Request: `{"plan":"vip","channel":"QRIS"}` — plan = slug apa pun yang
+`is_active` DAN `price_idr > 0` (bukan lagi hardcode `vip`); plan
+`free`/harga 0 → 400. Channel HARUS ada di tabel `payment_methods`
+dan `is_active` (bukan konstanta lagi) — channel tidak dikenal →
+400, channel nonaktif → 400. Harga diambil server dari tabel
+`plans`. Response:
+`{"payment_id":"...","reference":"AIS-20261208-XXXX","plan_slug":"vip","amount_idr":25000,"channel":"QRIS","checkout_url":"...","qr_url":"...","va_number":null,"expires_at":"..."}`.
 (Harga 25000 di atas contoh saja — harga final belum diputuskan.)
 
 ### `GET /api/payments/:id` — status pembayaran user itu.
 ### `POST /api/payments/:id/check` — "Cek Pembayaran": cek-ulang
 status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
-### `POST /api/payments/webhook/tokopay` — webhook Tokopay
-(verifikasi signature + idempotensi + cek-ulang status; lihat
-`05-code-structure.md` §3.5). Bukan untuk dipanggil client.
 
 ## 7. Admin — `/api/admin/*` (role admin saja)
 
@@ -467,6 +480,27 @@ status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
 - `POST /api/admin/users/:id/role` — ubah role (`admin`/`vip`/`free`).
 - `GET /api/admin/payments` — daftar pembayaran.
 - `GET /api/admin/usage` — agregat pemakaian mingguan.
+- Paket langganan + metode pembayaran (migrasi 0007, 8 Des 2026):
+  `GET /api/admin/plans` (semua plan, termasuk nonaktif),
+  `POST /api/admin/plans` (body: `slug` lowercase `[a-z0-9-]`,
+  `display_name`, `description?`, `features?`,
+  `weekly_token_limit` null = tanpa batas, `price_idr`,
+  `original_price_idr`, `discount_percent` 0..100, `duration_days`
+  > 0, `max_message_chars`, `max_messages_per_conversation`,
+  `is_highlighted?`, `is_active?`, `sort_order?`; harga ≥ 0),
+  `PATCH /api/admin/plans/:slug` (partial, semua field kecuali
+  slug; `weekly_token_limit: null` = set tanpa batas),
+  `DELETE /api/admin/plans/:slug` (tolak 400 bila `free`; tolak
+  409 bila masih dirujuk payments/subscriptions),
+  `GET /api/admin/payment-methods`,
+  `POST /api/admin/payment-methods` (body: `code` uppercase
+  `[A-Z0-9_]+`, `label`, `category` salah satu
+  `qris|ewallet|virtual_account|pulsa|retail`, `is_active?`,
+  `sort_order?`),
+  `PATCH /api/admin/payment-methods/:code` (label/kategori/
+  is_active/sort_order; code tidak berubah; TIDAK ada DELETE —
+  nonaktifkan saja). Semua aksi tulis tercatat di audit log
+  (`plan.create/update/delete`, `payment_method.create/update`).
 - Cookie upstream (Modul 10, `docs/06-native-upstream.md` §7) —
   `POST/GET/PATCH/DELETE /api/admin/cookies[/:id]`,
   `POST /api/admin/cookies/:id/header|test|refresh`,

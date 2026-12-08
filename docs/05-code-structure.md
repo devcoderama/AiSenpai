@@ -90,6 +90,8 @@ AiSenpai/
 │   ├── schema.sql           # canonical schema (baca + review di sini)
 │   ├── migrations/
 │   │   ├── 0001_init.sql    # = schema.sql, dipakai sqlx migrate
+│   │   ├── 0002_native_upstream.sql … 0006_guest_ephemeral.sql
+│   │   ├── 0007_plans_methods_polling.sql # plans kolom baru + payment_methods + webhook dihapus
 │   │   └── README.md        # aturan migrasi (jangan edit 0001 sesudah deploy)
 │   └── src/
 │       ├── main.rs          # entrypoint: baca env, konek DB, pasang router, serve
@@ -109,14 +111,16 @@ AiSenpai/
 │       │   ├── chat.rs      # /api/chat + /api/conversations + /api/messages
 │       │   ├── openai.rs    # /v1/chat/completions + /v1/models (API key)
 │       │   ├── keys.rs      # /api/keys (buat/list/revoke API key)
-│       │   ├── payments.rs  # /api/payments/* + webhook Tokopay
-│       │   └── admin.rs     # /api/admin/* (role admin saja)
+│       │   ├── payments.rs  # /api/payments/* (poller 1 mnt, tanpa webhook)
+│       │   ├── admin.rs     # /api/admin/* (role admin saja)
+│       │   └── admin_plans.rs # /api/admin/plans + /api/admin/payment-methods + GET /api/plans + GET /api/payment-methods
 │       └── services/
 │           ├── mod.rs
 │           ├── limits.rs    # role efektif + cek kuota mingguan (FOR UPDATE)
 │           ├── upstream.rs  # client muse2api (reqwest, SSE passthrough)
 │           ├── guest.rs     # jatah tamu 5 chat / 30 menit
-│           ├── tokopay.rs   # signature MD5 + create order + cek status
+│           ├── tokopay.rs   # create order + cek status (is_paid)
+│           ├── payment_poller.rs # poller Tokopay 1 menit (ganti webhook)
 │           ├── billing.rs   # paid -> subscription + role vip (idempotent)
 │           └── mail.rs      # kirim OTP email (provider menyusul)
 ├── web/                     # SvelteKit + Vercel — web client (app-premium.my.id)
@@ -232,23 +236,44 @@ Catatan belajar Rust (buat Rams):
    tanpa streaming (parse butuh teks lengkap); stream=true tetap
    dibalas SSE dari teks yang sudah lengkap.
 
-### 3.5 Bayar VIP — Tokopay
-1. `POST /api/payments/create`: user login, pilih plan `vip` +
-   channel (QRIS/BRIVA/...). Backend hitung harga dari tabel
+### 3.5 Bayar VIP — Tokopay (webhook DIHAPUS 8 Des 2026, migrasi 0007)
+1. `POST /api/payments/create`: user login, pilih plan (slug apa
+   pun yang `is_active` + `price_idr > 0`) + channel (harus ada di
+   tabel `payment_methods` dan `is_active` — data, bukan konstanta;
+   plan `free`/harga 0 → 400). Backend hitung harga dari tabel
    `plans` (JANGAN percaya harga dari client), buat `reference`
    unik `AIS-<yyyymmdd>-<acak>`, simpan payment `pending`,
-   panggil Tokopay `POST https://api.tokopay.id/v1/order`
+   panggil Tokopay `GET https://api.tokopay.id/v1/order`
    dengan signature `md5(merchant_id:secret:reference)`.
-2. Balas `checkout_url` / `qr_url` / `va_number` + `expires_at`.
-3. Webhook `POST /api/payments/webhook/tokopay`: verifikasi
-   signature, simpan ke `webhook_events` (idempotensi — duplikat
-   ditolak), lalu CEK ULANG status ke Tokopay dari server.
+2. Balas `checkout_url` / `qr_url` / `va_number` + `expires_at` (+ `plan_slug`).
+3. Poller `services/payment_poller.rs` (spawn di `main.rs`, tiap
+   60 detik, tick pertama langsung): sweep payment pending yang
+   sudah lewat `expires_at` → `expired`, lalu ambil maks 20
+   pending tertua (sekuensial) dan `check_order` ke Tokopay.
    Hanya bila status benar `Success`/`Completed`: `billing.rs`
    tandai payment `paid`, buat `subscriptions` 30 hari, ubah
-   `users.role='vip'` — semua dalam satu transaksi.
-4. Backup bila webhook tidak datang: `POST /api/payments/:id/check`
-   (tombol "Cek Pembayaran" di client) — alur cek-ulang yang sama.
-   JANGAN aktifkan VIP dari redirect browser.
+   `users.role='vip'` — semua dalam satu transaksi (FOR UPDATE,
+   idempotent). Status `Failed`/`Expired`/`Cancelled` dicerminkan
+   ke `payments.status`; `Unpaid` dibiarkan pending. Error jaringan
+   hanya di-log warn, loop tidak crash. Bila Tokopay belum
+   dikonfigurasi, poller log warn SEKALI lalu skip tiap tick.
+   Webhook `POST /api/payments/webhook/tokopay` DIHAPUS beserta
+   `verify_callback` / `reff_to_uuid` / `signature` /
+   `constant_time_eq` di `tokopay.rs` (dan dependensi `md5`);
+   tabel `webhook_events` dibiarkan di DB sebagai jejak audit lama.
+   URL callback di merchant Tokopay boleh dikosongkan.
+4. Jalur aktivasi kedua: `POST /api/payments/:id/check`
+   (tombol "Cek Pembayaran" di client) — alur cek-ulang yang sama
+   (`recheck_and_activate`, SATU-SATUNYA jalur aktivasi bersama
+   poller). JANGAN aktifkan VIP dari redirect browser.
+5. Paket + metode dikelola admin dari DB: tabel `plans` tambah
+   `description` / `features` / `is_highlighted` / `sort_order`,
+   tabel baru `payment_methods` (seed 10 channel; kategori
+   `pulsa` hanya di CHECK — tidak ada channel pulsa yang di-seed).
+   Endpoint: `GET /api/plans` + `GET /api/payment-methods`
+   (publik, hanya yang aktif) dan CRUD admin di
+   `routes/admin_plans.rs` (audit log `plan.*` /
+   `payment_method.*`).
 
 ## 4. Env yang dibutuhkan (lihat `backend/.env.example`)
 
@@ -313,6 +338,10 @@ di `schema.sql`, tidak ada di log.
    route duplikat di mod.rs dihapus, error compile di payments.rs
    (closure async) diperbaiki, + `GET /api/payments` (daftar payment
    milik user) — dites ulang live lawan dummy, semua skenario lolos.
+   Perubahan 8 Des 2026 (migrasi 0007, belum di-deploy): webhook
+   DIHAPUS, diganti poller 1 menit (`payment_poller.rs`); create
+   terima plan aktif berbayar apa pun + channel dari tabel
+   `payment_methods`; CRUD plan/metode di `admin_plans.rs`.
 8. ✅ Admin endpoints + audit log (Modul 8, selesai 01:42).
    `GET /api/admin/users` (cari email + paginasi), `POST
    /api/admin/users/:id/role` (admin/vip/free, dicatat audit log;
@@ -759,6 +788,10 @@ Modul 10 Fase 2 (client native).
     TIDAK ADA di docs/05 butir 18 maupun docs/06 §16 (hanya di laporan
     lisan agen) — tidak ada yang perlu dikoreksi di docs.
     Yang BELUM: deploy VPS (installer baru + push).
+    Catatan 8 Des 2026 (migrasi 0007): `CONTRACT_CHANNELS` di
+    `routes/payments.rs` SUDAH DIHAPUS — channel kini data di tabel
+    `payment_methods`; `record_webhook_event` tidak ada lagi
+    (webhook dihapus, ganti poller).
 
 21. ✅ Perbaiki login GitHub — User-Agent OAuth + cek status sebelum
     `.json()` (8 Des ~08:47 WIB, lokal saja, BELUM di-push/deploy):

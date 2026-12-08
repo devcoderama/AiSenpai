@@ -41,6 +41,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("health check cookie nonaktif (COOKIE_ENC_KEY belum diisi)");
     }
 
+    // Migrasi 0007: poller pembayaran Tokopay (ganti webhook, tiap 60 detik).
+    // Tick pertama langsung saat start; bila Tokopay belum dikonfigurasi,
+    // poller hanya log warn sekali lalu skip tiap tick (tidak spam).
+    {
+        let pp = pool.clone();
+        let pc = std::sync::Arc::new(cfg.clone());
+        tokio::spawn(async move {
+            crate::services::payment_poller::payment_poll_loop(pp, pc).await;
+        });
+        tracing::info!("payment poller aktif (cek Tokopay tiap 60 detik)");
+    }
+
     // CORS untuk dua hosting web (keputusan Rams 8 Des 01:42 WIB):
     // web client (app-premium.my.id) + dashboard admin
     // (aisenpai-teal.vercel.app, URL bawaan Vercel — domain custom

@@ -3,7 +3,10 @@
 //   GET  /api/payments                -> daftar payment milik user (JWT)
 //   GET  /api/payments/{id}           -> status satu payment milik user (JWT)
 //   POST /api/payments/{id}/check     -> "Cek Pembayaran": cek-ulang ke Tokopay (JWT)
-//   POST /api/payments/webhook/tokopay -> webhook Tokopay (tanpa auth)
+//
+// Webhook Tokopay DIHAPUS 8 Des 2026 (migrasi 0007) — diganti poller
+// 1 menit (services/payment_poller.rs). URL callback di merchant
+// Tokopay boleh dikosongkan.
 //
 // Kontrak Tokopay DIVERIFIKASI dari implementasi SubSenpai yang sudah
 // jalan live (backend/internal/payments/tokopay.go + httpapi/gateways.go):
@@ -11,20 +14,17 @@
 //   (BUKAN POST JSON — POST selalu dibalas {"error_msg":"JSON not valid"}).
 // - Cek status: GET {base}/v1/check-order?merchant_id&secret&trx_id|ref_id,
 //   balasan {"status":1,"data":{"status":"Success"|...}}.
-// - Webhook: JSON {"reff_id","status","signature","trx_id"}, signature =
-//   md5(merchant_id:secret:reff_id); balasan HARUS {"status":true} agar
-//   Tokopay berhenti retry, {"status":false} bila gagal.
 // - reff_id = id payment (UUID) TANPA tanda hubung (32 hex). Kolom
 //   payments.reference ("AIS-<yyyymmdd>-<acak>") hanya untuk tampil di
 //   client / audit — BUKAN yang dikirim ke Tokopay.
 // - Respons create-order Tokopay TIDAK membawa masa berlaku, jadi
 //   expires_at diisi lokal: dibuat + 24 jam.
 // Harga TIDAK PERNAH dari client — selalu dari tabel `plans`.
-// VIP TIDAK PERNAH diaktifkan dari redirect browser — hanya webhook
-// terverifikasi + cek-ulang status, atau tombol "Cek Pembayaran".
+// Channel HARUS ada di tabel `payment_methods` dan is_active.
+// VIP TIDAK PERNAH diaktifkan dari redirect browser — hanya poller
+// 1 menit + tombol "Cek Pembayaran".
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use rand::distributions::{Alphanumeric, DistString};
@@ -38,22 +38,6 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::AuthUser;
 use crate::services::billing;
 use crate::services::tokopay::{self, TokopayClient};
-
-/// Channel yang dijanjikan di kontrak (docs/01-requirements.md §5 +
-/// docs/03-api-contract.md §6). Tokopay sendiri mendukung lebih banyak,
-/// tapi API ini hanya menerima yang sudah diputuskan aktif untuk merchant Rams.
-const CONTRACT_CHANNELS: &[&str] = &[
-    "QRIS",
-    "BRIVA",
-    "BCAVA",
-    "BNIVA",
-    "MANDIRIVA",
-    "DANA",
-    "GOPAY",
-    "SHOPEEPAY",
-    "ALFAMART",
-    "INDOMARET",
-];
 
 /// Baris `payments` untuk response JSON.
 #[derive(Debug, FromRow, Serialize)]
@@ -106,8 +90,10 @@ fn new_reference() -> String {
     format!("AIS-{date}-{random}")
 }
 
-/// POST /api/payments/create — buat order VIP.
-/// 1. Validasi plan (hanya "vip") + channel.
+/// POST /api/payments/create — buat order berbayar.
+/// 1. Validasi plan (slug apa pun yang is_active + price_idr > 0 —
+///    BUKAN lagi hardcode 'vip') + channel (harus ada di tabel
+///    `payment_methods` dan is_active). Plan 'free' / harga 0 -> 400.
 /// 2. Harga + durasi dari tabel `plans` (bukan dari client).
 /// 3. Simpan payment `pending`, panggil Tokopay, simpan hasil
 ///    (trx_id, checkout_url/qr_url/va_number) ke baris yang sama.
@@ -119,35 +105,46 @@ pub async fn create_payment(
     Json(req): Json<CreatePaymentRequest>,
 ) -> AppResult<Json<Value>> {
     let plan = req.plan.trim().to_lowercase();
-    if plan != "vip" {
-        return Err(AppError::BadRequest(
-            "plan harus 'vip' (hanya VIP yang berbayar)".to_string(),
-        ));
-    }
     let channel = req.channel.trim().to_uppercase();
-    if !CONTRACT_CHANNELS.contains(&channel.as_str()) {
-        return Err(AppError::BadRequest(format!(
-            "channel tidak dikenal: {channel} (pilih: {})",
-            CONTRACT_CHANNELS.join(", ")
-        )));
-    }
-    let client = require_tokopay(&state)?;
-
-    let plan_row: Option<(i64, i32)> =
-        sqlx::query_as("SELECT price_idr, duration_days FROM plans WHERE slug = $1")
-            .bind(&plan)
-            .fetch_optional(&state.pool)
-            .await?;
+    // Plan: harus ada, aktif, dan berbayar. 'free' (harga 0) dan plan
+    // yang tidak dikenal sama-sama ditolak 400.
+    let plan_row: Option<(i64, i32)> = sqlx::query_as(
+        "SELECT price_idr, duration_days FROM plans WHERE slug = $1 AND is_active",
+    )
+    .bind(&plan)
+    .fetch_optional(&state.pool)
+    .await?;
     let Some((amount_idr, duration_days)) = plan_row else {
-        return Err(AppError::Internal(
-            "plan 'vip' tidak ditemukan di tabel plans".to_string(),
-        ));
+        return Err(AppError::BadRequest(format!(
+            "plan '{plan}' tidak tersedia (tidak ditemukan / tidak aktif)"
+        )));
     };
     if amount_idr <= 0 {
-        return Err(AppError::Internal(
-            "harga VIP belum dikonfigurasi (plans.price_idr masih 0)".to_string(),
-        ));
+        return Err(AppError::BadRequest(format!(
+            "plan '{plan}' gratis (harga 0) — tidak bisa dibayar"
+        )));
     }
+    // Channel: harus ada di payment_methods dan aktif (data, bukan
+    // konstanta — admin yang mengelolanya, lihat routes/admin_plans.rs).
+    let channel_active: Option<bool> =
+        sqlx::query_scalar("SELECT is_active FROM payment_methods WHERE code = $1")
+            .bind(&channel)
+            .fetch_optional(&state.pool)
+            .await?;
+    match channel_active {
+        Some(true) => {}
+        Some(false) => {
+            return Err(AppError::BadRequest(format!(
+                "channel {channel} sedang nonaktif"
+            )))
+        }
+        None => {
+            return Err(AppError::BadRequest(format!(
+                "channel tidak dikenal: {channel}"
+            )))
+        }
+    }
+    let client = require_tokopay(&state)?;
 
     let reference = new_reference();
     let payment_id: Uuid = sqlx::query_scalar(
@@ -207,6 +204,7 @@ pub async fn create_payment(
     Ok(Json(json!({
         "payment_id": payment_id,
         "reference": reference,
+        "plan_slug": plan,
         "amount_idr": amount_idr,
         "channel": channel,
         "status": "pending",
@@ -252,11 +250,11 @@ pub async fn get_payment(
 }
 
 /// Cek-ulang status ke Tokopay dari server, lalu aktifkan VIP bila
-/// sudah lunas. Dipakai bersama oleh webhook dan tombol "Cek
+/// sudah lunas. Dipakai bersama oleh poller 1 menit dan tombol "Cek
 /// Pembayaran" — SATU-SATUNYA jalur yang boleh mengaktifkan VIP.
 /// Mengembalikan (gateway_status, sudah_baru_diaktifkan).
-async fn recheck_and_activate(
-    state: &AppState,
+pub(crate) async fn recheck_and_activate(
+    pool: &sqlx::PgPool,
     client: &TokopayClient,
     payment_id: Uuid,
     trx_id: &str,
@@ -266,7 +264,7 @@ async fn recheck_and_activate(
     if !tokopay::is_paid(&status) {
         return Ok((status, false));
     }
-    let activated = billing::activate_payment(&state.pool, payment_id, trx_id)
+    let activated = billing::activate_payment(pool, payment_id, trx_id)
         .await
         .map_err(|e| format!("gagal aktivasi: {e:?}"))?;
     Ok((status, activated))
@@ -303,7 +301,7 @@ pub async fn check_payment(
         })));
     }
     let trx = trx_id.unwrap_or_default();
-    let (gateway_status, activated) = recheck_and_activate(&state, &client, id, &trx)
+    let (gateway_status, activated) = recheck_and_activate(&state.pool, &client, id, &trx)
         .await
         .map_err(AppError::Internal)?;
     let new_status = if activated || gateway_status == "Success" || gateway_status == "Completed" {
@@ -320,174 +318,6 @@ pub async fn check_payment(
     })))
 }
 
-/// Hapus catatan webhook_events supaya retry Tokopay bisa memproses
-/// ulang webhook yang tadi gagal di tengah jalan (cek-ulang error /
-/// status webhook tidak cocok dengan cek-ulang server).
-async fn delete_webhook_event(pool: &sqlx::PgPool, event_id: &str) {
-    let _ = sqlx::query("DELETE FROM webhook_events WHERE event_id = $1")
-        .bind(event_id)
-        .execute(pool)
-        .await;
-}
-
-#[derive(Deserialize)]
-pub struct TokopayWebhookBody {
-    #[serde(default)]
-    pub reff_id: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub signature: String,
-    #[serde(default)]
-    pub trx_id: String,
-}
-
-/// POST /api/payments/webhook/tokopay — webhook Tokopay (tanpa auth).
-/// Balasan SELALU {"status":bool} (bukan format error standar) supaya
-/// Tokopay tahu kapan harus berhenti retry: true = diterima/diabaikan
-/// dengan sengaja, false = coba kirim ulang nanti.
-/// Alur: verifikasi signature (constant-time) -> catat webhook_events
-/// (idempotensi: duplikat langsung dibalas true tanpa proses ulang) ->
-/// bila status lunas, CEK ULANG ke Tokopay dari server, baru aktivasi
-/// via billing.rs. Signature salah / reff asing / payment tidak dikenal
-/// tidak pernah mengubah apa pun.
-pub async fn tokopay_webhook(
-    State(state): State<AppState>,
-    Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    let fail = |code: StatusCode| (code, Json(json!({ "status": false })));
-    let ok = |duplicate: bool| {
-        (
-            StatusCode::OK,
-            Json(json!({ "status": true, "duplicate": duplicate })),
-        )
-    };
-    let Some(client) = TokopayClient::from_config(&state.config.tokopay) else {
-        tracing::warn!("webhook Tokopay ditolak: Tokopay belum dikonfigurasi");
-        return fail(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    let parsed: TokopayWebhookBody = match serde_json::from_value(body.clone()) {
-        Ok(b) => b,
-        Err(_) => return fail(StatusCode::BAD_REQUEST),
-    };
-    if parsed.reff_id.is_empty() {
-        return fail(StatusCode::BAD_REQUEST);
-    }
-    if !tokopay::verify_callback(
-        &client.merchant_id,
-        &client.secret,
-        &parsed.reff_id,
-        &parsed.signature,
-    ) {
-        tracing::warn!(
-            "webhook Tokopay ditolak: signature salah (reff_id={})",
-            parsed.reff_id
-        );
-        return fail(StatusCode::FORBIDDEN);
-    }
-    // Idempotensi: event_id = reff_id + status (lihat schema.sql).
-    // INSERT ... ON CONFLICT DO NOTHING: bila sudah ada, ini duplikat.
-    let event_id = format!("{}:{}", parsed.reff_id, parsed.status);
-    let inserted = sqlx::query(
-        "INSERT INTO webhook_events (event_id, payload) VALUES ($1, $2) \
-         ON CONFLICT (event_id) DO NOTHING",
-    )
-    .bind(&event_id)
-    .bind(&body)
-    .execute(&state.pool)
-    .await;
-    let inserted = match inserted {
-        Ok(r) => r.rows_affected() == 1,
-        Err(e) => {
-            tracing::error!("webhook: gagal catat webhook_events: {e}");
-            return fail(StatusCode::INTERNAL_SERVER_ERROR);
-        }
-    };
-    if !inserted {
-        return ok(true);
-    }
-    // Bila langkah di bawah gagal (mis. cek-ulang error), hapus catatan
-    // event supaya retry Tokopay bisa memproses ulang webhook ini.
-    let Some(payment_id) = tokopay::reff_to_uuid(&parsed.reff_id) else {
-        tracing::warn!(
-            "webhook Tokopay diabaikan: reff_id asing {}",
-            parsed.reff_id
-        );
-        return ok(false);
-    };
-    let row: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT status::text, tokopay_trx_id FROM payments WHERE id = $1")
-            .bind(payment_id)
-            .fetch_optional(&state.pool)
-            .await
-            .unwrap_or(None);
-    let Some((pay_status, stored_trx)) = row else {
-        tracing::warn!(
-            "webhook Tokopay diabaikan: payment tidak dikenal {}",
-            payment_id
-        );
-        return ok(false);
-    };
-    // Simpan payload mentah + trx_id untuk audit/rekonsiliasi.
-    let trx = if parsed.trx_id.is_empty() {
-        stored_trx.clone().unwrap_or_default()
-    } else {
-        parsed.trx_id.clone()
-    };
-    let _ = sqlx::query(
-        "UPDATE payments SET raw_callback = $2, \
-         tokopay_trx_id = COALESCE(tokopay_trx_id, NULLIF($3, '')) WHERE id = $1",
-    )
-    .bind(payment_id)
-    .bind(&body)
-    .bind(&trx)
-    .execute(&state.pool)
-    .await;
-
-    if tokopay::is_paid(&parsed.status) {
-        if pay_status == "paid" {
-            return ok(false); // sudah aktif sebelumnya — idempotent
-        }
-        match recheck_and_activate(&state, &client, payment_id, &trx).await {
-            Ok((gateway_status, _)) => {
-                if !tokopay::is_paid(&gateway_status) {
-                    // Webhook bilang lunas tapi cek-ulang server bilang
-                    // belum — JANGAN aktivasi; biarkan Tokopay retry.
-                    tracing::warn!(
-                        "webhook Tokopay: status webhook={} tapi cek-ulang={} (payment {})",
-                        parsed.status,
-                        gateway_status,
-                        payment_id
-                    );
-                    delete_webhook_event(&state.pool, &event_id).await;
-                    return fail(StatusCode::INTERNAL_SERVER_ERROR);
-                }
-            }
-            Err(e) => {
-                tracing::error!("webhook Tokopay: cek-ulang gagal: {e}");
-                delete_webhook_event(&state.pool, &event_id).await;
-                return fail(StatusCode::INTERNAL_SERVER_ERROR);
-            }
-        }
-    } else {
-        // Status bukan lunas (Failed/Expired/dll): cerminkan ke payment
-        // bila masih pending — tanpa aktivasi apa pun.
-        let mapped = match parsed.status.as_str() {
-            "Failed" => Some("failed"),
-            "Expired" => Some("expired"),
-            "Cancelled" => Some("cancelled"),
-            _ => None,
-        };
-        if let Some(new_status) = mapped {
-            if pay_status == "pending" {
-                let _ =
-                    sqlx::query("UPDATE payments SET status = $2::payment_status WHERE id = $1")
-                        .bind(payment_id)
-                        .bind(new_status)
-                        .execute(&state.pool)
-                        .await;
-            }
-        }
-    }
-    ok(false)
-}
+// Webhook Tokopay DIHAPUS 8 Des 2026 (migrasi 0007) — diganti poller
+// 1 menit (services/payment_poller.rs). Tabel `webhook_events`
+// dibiarkan di DB sebagai jejak audit lama, tidak dipakai lagi.

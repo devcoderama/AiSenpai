@@ -32,10 +32,13 @@ import {
 	faSun,
 	faTableCellsLarge,
 	faTableColumns,
+	faTag,
 	faThumbtack,
+	faTrash,
 	faUsers,
 	faVideo,
 	faVolumeHigh,
+	faWallet,
 	faXmark,
 	type IconDefinition
 } from '@fortawesome/free-solid-svg-icons';
@@ -72,12 +75,15 @@ export const ICONS = {
 	sun: faSun,
 	'table-cells-large': faTableCellsLarge,
 	'table-columns': faTableColumns,
+	tag: faTag,
 	thumbtack: faThumbtack,
+	trash: faTrash,
 	'thumbs-down': faThumbsDownRegular,
 	'thumbs-up': faThumbsUpRegular,
 	users: faUsers,
 	video: faVideo,
 	'volume-high': faVolumeHigh,
+	wallet: faWallet,
 	xmark: faXmark
 } satisfies Record<string, IconDefinition>;
 

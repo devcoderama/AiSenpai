@@ -80,6 +80,52 @@ export interface Payment {
 	created_at: string;
 }
 
+export interface Plan {
+	slug: string;
+	display_name: string;
+	description: string;
+	features: string[];
+	weekly_token_limit: number | null;
+	price_idr: number;
+	original_price_idr: number;
+	discount_percent: number;
+	duration_days: number;
+	max_message_chars: number | null;
+	max_messages_per_conversation: number | null;
+	is_highlighted: boolean;
+	is_active: boolean;
+	sort_order: number;
+}
+
+export type PaymentMethodCategory =
+	| 'qris'
+	| 'ewallet'
+	| 'virtual_account'
+	| 'pulsa'
+	| 'retail';
+
+export interface PaymentMethod {
+	code: string;
+	label: string;
+	category: PaymentMethodCategory;
+	is_active: boolean;
+	sort_order: number;
+}
+
+export async function fetchPlans(): Promise<Plan[]> {
+	const data = await apiFetch<{ plans: Plan[] }>('/api/plans');
+	return (data.plans ?? [])
+		.filter((p) => p.is_active)
+		.sort((a, b) => a.sort_order - b.sort_order);
+}
+
+export async function fetchPaymentMethods(): Promise<PaymentMethod[]> {
+	const data = await apiFetch<{ methods: PaymentMethod[] }>('/api/payment-methods');
+	return (data.methods ?? [])
+		.filter((m) => m.is_active)
+		.sort((a, b) => a.sort_order - b.sort_order);
+}
+
 export interface Model {
 	id: string;
 	object: string;
@@ -703,6 +749,7 @@ export interface PaymentCreateResult {
 	reference: string;
 	amount_idr: number;
 	channel: string;
+	plan_slug: string;
 	status: string;
 	checkout_url: string | null;
 	qr_url: string | null;
@@ -710,33 +757,24 @@ export interface PaymentCreateResult {
 	expires_at: string | null;
 }
 
-export const PAYMENT_CHANNELS = [
-	'QRIS',
-	'DANA',
-	'GOPAY',
-	'SHOPEEPAY',
-	'BRIVA',
-	'BCAVA',
-	'BNIVA',
-	'MANDIRIVA',
-	'ALFAMART',
-	'INDOMARET'
-] as const;
-
-export async function createPayment(channel: string): Promise<PaymentCreateResult> {
+export async function createPayment(plan: string, channel: string): Promise<PaymentCreateResult> {
 	return apiFetch('/api/payments/create', {
 		method: 'POST',
-		body: { plan: 'vip', channel }
+		body: { plan, channel }
 	});
 }
 
-export async function getPayment(id: string): Promise<{ payment: Payment }> {
+export async function getPayment(id: string): Promise<Payment> {
+	// Backend mengembalikan baris payment langsung (bukan {payment}).
 	return apiFetch(`/api/payments/${id}`);
 }
 
 export async function checkPayment(id: string): Promise<{
-	payment: Payment;
+	payment_id: string;
+	reference: string;
+	status: string;
 	gateway_status?: string;
+	activated?: boolean;
 }> {
 	return apiFetch(`/api/payments/${id}/check`, { method: 'POST', body: {} });
 }

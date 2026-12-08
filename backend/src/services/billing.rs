@@ -1,12 +1,12 @@
 // Aktivasi VIP sesudah pembayaran lunas (Modul 7).
 // ANTI-DOBEL (pola SubSenpai, permintaan Rams 2026-11-26): seluruh
 // aktivasi berjalan dalam SATU transaksi dengan baris payment dikunci
-// (SELECT ... FOR UPDATE). Webhook callback dan "Cek Pembayaran" yang
+// (SELECT ... FOR UPDATE). Poller 1 menit dan "Cek Pembayaran" yang
 // tiba bersamaan saling antre pada kunci itu; yang kedua melihat
 // status sudah 'paid' dan berhenti — VIP tidak pernah diperpanjang
 // dua kali untuk satu pembayaran. Bila perpanjangan gagal, transaksi
 // dibatalkan sehingga payment tetap 'pending' dan percobaan berikutnya
-// (webhook ulang / cek manual) masih bisa mengaktifkannya.
+// (poller tick berikutnya / cek manual) masih bisa mengaktifkannya.
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -16,8 +16,8 @@ use crate::error::AppError;
 /// Aktifkan payment yang sudah lunas: tandai paid + perpanjang/buat
 /// subscription VIP + ubah users.role jadi 'vip'.
 /// Mengembalikan true bila BARU diaktifkan, false bila sudah paid
-/// sebelumnya (webhook duplikat / cek berulang — aman dipanggil lagi).
-/// `matched_trx_id`: trx_id Tokopay dari webhook / cek status.
+/// sebelumnya (poller / cek berulang — aman dipanggil lagi).
+/// `matched_trx_id`: trx_id Tokopay dari poller / cek status.
 pub async fn activate_payment(
     pool: &PgPool,
     payment_id: Uuid,

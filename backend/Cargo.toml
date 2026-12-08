@@ -21,7 +21,6 @@ futures-util = "0.3" # StreamExt + unfold untuk meneruskan SSE upstream
 hmac = "0.12" # HMAC-SHA256 untuk menandatangani `state` OAuth (anti-CSRF)
 reqwest = { version = "0.12", features = ["json", "stream"] }
 sha2 = "0.10"
-md5 = "0.7" # HANYA untuk signature Tokopay (MD5) — bukan untuk password/hash rahasia
 rand = "0.8"
 aes-gcm = "0.10" # AES-256-GCM untuk enkripsi header cookie upstream (Modul 10)
 base64 = "0.22" # parse COOKIE_ENC_KEY (base64 32 byte)
