@@ -358,6 +358,41 @@ pub async fn find_conversation_for_guest(
     .await
 }
 
+/// Id thread muse.ai yang dikunci ke conversation ini (D14, migrasi
+/// 0005). None = belum ada pesan yang terkirim pasca-migrasi (atau
+/// thread belum sempat tersimpan).
+pub async fn get_conversation_thread_id(
+    pool: &PgPool,
+    conversation_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT upstream_thread_id FROM conversations WHERE id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_optional(pool)
+    .await
+    .map(|row| row.flatten())
+}
+
+/// Kunci / perbarui id thread muse.ai untuk conversation ini. Dipakai
+/// saat browser menyelesaikan navigasi ke thread (baru atau lanjutan);
+/// bila thread tersimpan ternyata hilang (redirect ke /thread/new),
+/// id baru menimpa yang lama.
+pub async fn set_conversation_thread_id(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    thread_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE conversations SET upstream_thread_id = $2, updated_at = now() WHERE id = $1",
+    )
+    .bind(conversation_id)
+    .bind(thread_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Daftar conversation user login (terbaru dulu, max 50).
 pub async fn list_conversations_for_user(
     pool: &PgPool,

@@ -448,7 +448,11 @@ mod tests {
                 .args(["postgres:postgres", &dir.to_string_lossy()])
                 .output();
             let guard = ClusterGuard { dir: dir.clone() };
-            let port = 15432 + (std::process::id() % 400) as u16;
+            // Basis port BERBEDA dari tes e2e native (15432 + pid%400):
+            // kedua tes jalan paralel dalam satu proses (pid sama) —
+            // basis sama = berebut satu port, salah satu pg_ctl gagal
+            // start (flake yang lama tertutup "SKIP").
+            let port = 15832 + (std::process::id() % 400) as u16;
             let data = dir.join("data");
             let out = as_pg(
                 &bin.join("initdb").to_string_lossy(),

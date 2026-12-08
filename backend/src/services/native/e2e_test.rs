@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Html;
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
@@ -36,6 +36,21 @@ use crate::services::upstream::{ChatContext, UpstreamMessage};
 // "terlihat" selama elemen `[data-testid="hatch-composer-stop-button"]`
 // ADA di DOM — jadi mock MENGHAPUS elemennya saat streaming selesai
 // (bukan sekadar menyembunyikan dengan CSS).
+//
+// D14: mock juga mensimulasikan thread + gambar balasan:
+// - Teks jawaban ditulis ke <span> di dalam bubble (BUKAN textContent
+//   bubble — itu akan menghapus <img> anak bubble).
+// - Tiap bubble jawaban berisi 4 <img>: https (same-origin mock),
+//   data:, blob: (dari fetch + createObjectURL), dan SATU duplikat
+//   src https (untuk uji dedupe — yang tersimpan harus 3, bukan 4).
+// - Saat kirim dari /thread/new, mock meminta id thread baru ke server
+//   (GET /__next-thread-id) lalu replaceState ke /thread/<id> —
+//   meniru muse.ai yang baru memberi id sesudah pesan pertama terkirim.
+//   Saat kirim dari /thread/<id> yang sudah ada, URL TIDAK berubah
+//   (melanjutkan thread).
+// - Prompt yang dikirim direkam ke server (POST /__prompt) supaya tes
+//   bisa menegaskan: thread baru = lipatan, thread lanjutan = hanya
+//   turn baru verbatim.
 const MOCK_THREAD_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>mock muse.ai</title></head>
 <body><main>
@@ -45,9 +60,34 @@ const MOCK_THREAD_HTML: &str = r#"<!doctype html>
 </main>
 <script>
 const chunks = ["Halo ", "dari ", "mock!"];
-document.querySelector('[data-testid="hatch-composer-send-button"]').addEventListener('click', () => {
+const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+document.querySelector('[data-testid="hatch-composer-send-button"]').addEventListener('click', async () => {
+  const ta = document.querySelector('textarea');
+  try { await fetch('/__prompt', { method: 'POST', body: ta.value }); } catch (e) {}
+  if (window.location.pathname === '/thread/new') {
+    try {
+      const id = await (await fetch('/__next-thread-id')).text();
+      window.history.replaceState({}, '', '/thread/' + id);
+    } catch (e) {}
+  }
   const bubble = document.createElement('div');
   bubble.className = 'hatch-chat-groupable-bubble hatch-agent-bubble-bg';
+  const span = document.createElement('span');
+  bubble.appendChild(span);
+  const imgHttp = document.createElement('img');
+  imgHttp.src = '/__img/cat.png';
+  bubble.appendChild(imgHttp);
+  const imgDup = document.createElement('img');
+  imgDup.src = '/__img/cat.png';
+  bubble.appendChild(imgDup);
+  const imgData = document.createElement('img');
+  imgData.src = 'data:image/png;base64,' + PNG_B64;
+  bubble.appendChild(imgData);
+  fetch('/__img/cat.png').then(r => r.blob()).then(b => {
+    const imgBlob = document.createElement('img');
+    imgBlob.src = URL.createObjectURL(b);
+    bubble.appendChild(imgBlob);
+  }).catch(() => {});
   document.getElementById('chat').appendChild(bubble);
   const stop = document.createElement('button');
   stop.setAttribute('data-testid', 'hatch-composer-stop-button');
@@ -55,18 +95,68 @@ document.querySelector('[data-testid="hatch-composer-send-button"]').addEventLis
   document.body.appendChild(stop);
   let i = 0;
   const timer = setInterval(() => {
-    if (i < chunks.length) { bubble.textContent += chunks[i]; i++; }
+    if (i < chunks.length) { span.textContent += chunks[i]; i++; }
     else { clearInterval(timer); stop.remove(); }
   }, 150);
 });
 </script></body></html>"#;
 
+// PNG 1x1 transparan (68 byte) — disajikan mock di /__img/cat.png.
+const MOCK_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+    0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2, 0, 0, 5, 0, 1,
+    122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// State mock server (D14): jejak URL thread yang dikunjungi, prompt
+/// yang dikirim, dan counter id thread baru.
+#[derive(Debug, Default)]
+struct MockState {
+    visited_paths: tokio::sync::Mutex<Vec<String>>,
+    prompts: tokio::sync::Mutex<Vec<String>>,
+    next_thread: tokio::sync::Mutex<u32>,
+}
+
+async fn mock_thread_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let path = uri.path().to_string();
+    st.visited_paths.lock().await.push(path.clone());
+    // Thread "hilang" (dihapus upstream) -> redirect ke /thread/new,
+    // meniru muse.ai. Tes memakai id "hilang-123".
+    if path.starts_with("/thread/hilang-") {
+        return axum::response::Redirect::temporary("/thread/new").into_response();
+    }
+    Html(MOCK_THREAD_HTML).into_response()
+}
+
+async fn mock_png() -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut h = HeaderMap::new();
+    h.insert("content-type", "image/png".parse().unwrap());
+    (StatusCode::OK, h, MOCK_PNG.to_vec())
+}
+
+async fn mock_next_thread_id(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+) -> String {
+    let mut n = st.next_thread.lock().await;
+    *n += 1;
+    format!("mock-thread-{n}")
+}
+
+async fn mock_record_prompt(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    body: bytes::Bytes,
+) {
+    st.prompts
+        .lock()
+        .await
+        .push(String::from_utf8_lossy(&body).to_string());
+}
+
 // ---- Mock RSC probe (format sama dengan contoh teramati Rams, §15) ----
 const RSC_SUFFICIENT: &str = "0:{\"a\":\"$@1\",\"q\":\"\",\"i\":false}\n1:{\"success\":true,\"subscription\":{\"subscriptionType\":\"FREE\",\"tier\":{\"tierId\":\"hatch_free\",\"name\":\"Muse Free\",\"tierCode\":\"HATCH_FREE\",\"isPaid\":false,\"rank\":0},\"usage\":{\"state\":\"METERED\",\"percentUsed\":0,\"resetsAt\":1797270182,\"quotaStatus\":\"SUFFICIENT\"},\"statusSubtitle\":\"Weekly limit resets on Dec 14\",\"topupBalance\":40000000,\"topupTotal\":40000000,\"topupRowValueLabel\":\"0% used (1B tokens left)\"}}";
-
-async fn mock_thread_page() -> Html<&'static str> {
-    Html(MOCK_THREAD_HTML)
-}
 
 /// GET /api/session mock — dibedakan dari nilai dummy di header
 /// Cookie (seperti mock_probe):
@@ -180,12 +270,18 @@ async fn mock_probe(headers: HeaderMap) -> (StatusCode, HeaderMap, String) {
     (StatusCode::OK, out, body)
 }
 
-async fn start_mock_server() -> u16 {
+async fn start_mock_server() -> (u16, std::sync::Arc<MockState>) {
+    let state = std::sync::Arc::new(MockState::default());
     let app = Router::new()
         .route("/thread/new", get(mock_thread_page))
+        .route("/thread/{id}", get(mock_thread_page))
+        .route("/__img/cat.png", get(mock_png))
+        .route("/__next-thread-id", get(mock_next_thread_id))
+        .route("/__prompt", post(mock_record_prompt))
         .route("/api/session", get(mock_session))
         .route("/api/hatch/vm/wake", post(mock_wake))
-        .route("/", post(mock_probe));
+        .route("/", post(mock_probe))
+        .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock server");
@@ -193,7 +289,7 @@ async fn start_mock_server() -> u16 {
     tokio::spawn(async move {
         axum::serve(listener, app).await.expect("serve mock");
     });
-    port
+    (port, state)
 }
 
 // ---- PostgreSQL temp cluster (sebagai user postgres) ----
@@ -371,7 +467,7 @@ impl TempPg {
 
 /// Config tes dari env (diproteksi mutex — Config::from_env membaca env
 /// proses yang dipakai bersama semua thread tes).
-fn test_config(pg: &TempPg, mock_port: u16, chrome: &str) -> Config {
+fn test_config(pg: &TempPg, mock_port: u16, chrome: &str, upload_dir: &PathBuf) -> Config {
     static ENV_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _g = ENV_GUARD.lock().unwrap();
     let key_b64 = {
@@ -379,6 +475,7 @@ fn test_config(pg: &TempPg, mock_port: u16, chrome: &str) -> Config {
         base64::engine::general_purpose::STANDARD.encode([0u8; 32])
     };
     std::env::set_var("DATABASE_URL", &pg.url);
+    std::env::set_var("UPLOAD_DIR", upload_dir);
     std::env::set_var("JWT_SECRET", "e2e-test-secret-yang-cukup-panjang-123456");
     std::env::set_var("OTP_PEPPER", "e2e-test-pepper-yang-cukup-panjang-123456");
     std::env::set_var("UPSTREAM_MODE", "native");
@@ -440,6 +537,44 @@ async fn count_audit(pool: &PgPool, action: &str, target_id: uuid::Uuid) -> i64 
     .expect("hitung audit log")
 }
 
+/// Jalankan chat_stream sampai habis; kembalikan (raw SSE, jawaban teks).
+async fn drain_chat(
+    client: &NativeClient,
+    messages: &[UpstreamMessage],
+    ctx: &ChatContext,
+) -> (String, String) {
+    let mut stream = client
+        .chat_stream(messages, ctx)
+        .await
+        .expect("chat_stream harus resolve (ada cookie sehat)");
+    let mut raw = String::new();
+    let mut answer = String::new();
+    while let Some(item) = stream.next().await {
+        let bytes = item.expect("stream chat tidak boleh error");
+        raw.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    for line in raw.lines() {
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        if data == "[DONE]" {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+            if let Some(content) = v
+                .get("choices")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("delta"))
+                .and_then(|d| d.get("content"))
+                .and_then(|c| c.as_str())
+            {
+                answer.push_str(content);
+            }
+        }
+    }
+    (raw, answer)
+}
+
 #[tokio::test]
 async fn native_e2e_mock() {
     // Timeout keseluruhan — jangan pernah menggantung (CI/VM lambat).
@@ -451,8 +586,12 @@ async fn native_e2e_mock() {
         let Some(pg) = TempPg::start().await else {
             return; // Pesan skip sudah dicetak di start().
         };
-        let mock_port = start_mock_server().await;
-        let cfg = Arc::new(test_config(&pg, mock_port, &chrome));
+        let (mock_port, mock_state) = start_mock_server().await;
+        let upload_dir =
+            std::env::temp_dir().join(format!("aisenpai-e2e-uploads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&upload_dir);
+        std::fs::create_dir_all(&upload_dir).expect("buat upload dir tes");
+        let cfg = Arc::new(test_config(&pg, mock_port, &chrome, &upload_dir));
         let key = cfg.cookie_enc_key.expect("COOKIE_ENC_KEY tes harus ada");
 
         // Tujuh cookie dummy: A cukup (+rotasi gw), B habis, C bentuk
@@ -663,6 +802,8 @@ async fn native_e2e_mock() {
             user_id: None,
             role: "guest".to_string(),
             conversation_id: None,
+            attempt_id: uuid::Uuid::new_v4(),
+            guest_device_id: None,
         };
         let messages = [UpstreamMessage {
             role: "user".to_string(),
@@ -705,6 +846,219 @@ async fn native_e2e_mock() {
             answer.contains("Halo dari mock!"),
             "jawaban harus berisi teks mock, dapat: {answer:?}"
         );
+
+        // 4. Persistensi thread + gambar balasan (D14).
+        // Conversation tamu (device "e2e-dev-1"). Counter id thread
+        // mock: bagian 3 sudah memakai mock-thread-1 (kirim dari
+        // /thread/new), jadi pesan 1 di sini mendapat mock-thread-2.
+        let conv = crate::models::create_conversation(
+            &pg.pool,
+            None,
+            Some("e2e-dev-1"),
+            None,
+            "tes thread",
+            "muse-spark",
+        )
+        .await
+        .expect("buat conversation tamu");
+        let guest_ctx = |attempt: uuid::Uuid| ChatContext {
+            user_id: None,
+            role: "guest".to_string(),
+            conversation_id: Some(conv.id),
+            attempt_id: attempt,
+            guest_device_id: Some("e2e-dev-1".to_string()),
+        };
+        // 4a. Pesan 1 (multi-turn, thread baru): prompt = lipatan;
+        // thread mock-thread-2 tersimpan; 3 gambar tersimpan (dedupe
+        // src duplikat) + tertaut ke pesan asisten.
+        let attempt1 = uuid::Uuid::new_v4();
+        let msg1 = [
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "siapa kamu?".to_string(),
+            },
+            UpstreamMessage {
+                role: "assistant".to_string(),
+                content: "saya Muse.".to_string(),
+            },
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "buatkan gambar kucin 2d".to_string(),
+            },
+        ];
+        let (raw1, ans1) = drain_chat(&client, &msg1, &guest_ctx(attempt1)).await;
+        assert!(raw1.contains("data: [DONE]"), "pesan 1 harus [DONE]");
+        assert!(ans1.contains("Halo dari mock!"), "pesan 1: {ans1:?}");
+        let prompts = mock_state.prompts.lock().await;
+        assert_eq!(prompts.len(), 2, "prompt tercatat: 1 (bagian 3) + 1 ini");
+        assert_eq!(
+            prompts[1],
+            "User:\nsiapa kamu?\n\nAssistant:\nsaya Muse.\n\nUser:\nbuatkan gambar kucin 2d",
+            "thread baru: prompt harus lipatan multi-turn"
+        );
+        drop(prompts);
+        let tid1 = crate::models::get_conversation_thread_id(&pg.pool, conv.id)
+            .await
+            .expect("baca thread");
+        assert_eq!(tid1.as_deref(), Some("mock-thread-2"));
+        let img_ids1 = client.take_assistant_images(attempt1).await;
+        assert_eq!(
+            img_ids1.len(),
+            3,
+            "3 gambar balasan harus tersimpan (https+data:+blob:, duplikat ter-dedupe), dapat: {img_ids1:?}"
+        );
+        for id in &img_ids1 {
+            let row = crate::models::find_upload(&pg.pool, *id)
+                .await
+                .expect("cari upload")
+                .expect("upload harus ada");
+            assert_eq!(row.kind, "image");
+            assert_eq!(row.mime, "image/png");
+            assert_eq!(row.guest_device_id.as_deref(), Some("e2e-dev-1"));
+            let bytes = tokio::fs::read(upload_dir.join(id.to_string()))
+                .await
+                .expect("baca file gambar di disk");
+            assert_eq!(bytes, MOCK_PNG.to_vec(), "isi file harus PNG mock");
+        }
+        // Kaitkan ke pesan asisten (meniru route) -> muncul di payload
+        // conversation (GET /api/conversations/:id).
+        let mut tx = pg.pool.begin().await.expect("tx pesan asisten");
+        let mid = crate::models::insert_message(
+            &mut tx, conv.id, "assistant", &ans1, "muse-spark", 0, 0,
+        )
+        .await
+        .expect("simpan pesan asisten");
+        let rows: Vec<crate::models::UploadRow> = {
+            let mut v = Vec::new();
+            for id in &img_ids1 {
+                v.push(
+                    crate::models::find_upload(&pg.pool, *id)
+                        .await
+                        .expect("cari upload")
+                        .expect("upload harus ada"),
+                );
+            }
+            v
+        };
+        crate::models::link_attachments(&mut tx, mid, &rows)
+            .await
+            .expect("kaitkan gambar ke pesan asisten");
+        tx.commit().await.expect("commit pesan asisten");
+        let atts = crate::models::list_attachments_for_messages(&pg.pool, &[mid])
+            .await
+            .expect("muat lampiran");
+        let list = atts.get(&mid).expect("lampiran pesan asisten");
+        assert_eq!(list.len(), 3, "payload conversation harus membawa 3 gambar");
+        assert!(
+            list.iter().all(|a| a.kind == "image"),
+            "semua lampiran harus kind image"
+        );
+
+        // 4b. Pesan 2 (conversation sama): HARUS memakai ulang thread
+        // mock-thread-2 (bukan /thread/new) + prompt HANYA turn baru.
+        let attempt2 = uuid::Uuid::new_v4();
+        let msg2 = [
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "siapa kamu?".to_string(),
+            },
+            UpstreamMessage {
+                role: "assistant".to_string(),
+                content: "saya Muse.".to_string(),
+            },
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "buatkan gambar kucin 2d".to_string(),
+            },
+            UpstreamMessage {
+                role: "assistant".to_string(),
+                content: ans1.clone(),
+            },
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "warnanya oranye ya".to_string(),
+            },
+        ];
+        let (raw2, ans2) = drain_chat(&client, &msg2, &guest_ctx(attempt2)).await;
+        assert!(raw2.contains("data: [DONE]"), "pesan 2 harus [DONE]");
+        assert!(ans2.contains("Halo dari mock!"), "pesan 2: {ans2:?}");
+        let prompts = mock_state.prompts.lock().await;
+        assert_eq!(prompts.len(), 3);
+        assert_eq!(
+            prompts[2], "warnanya oranye ya",
+            "thread lanjutan: prompt harus HANYA turn baru verbatim (tanpa lipat histori)"
+        );
+        drop(prompts);
+        let tid2 = crate::models::get_conversation_thread_id(&pg.pool, conv.id)
+            .await
+            .expect("baca thread");
+        assert_eq!(tid2.as_deref(), Some("mock-thread-2"), "thread tidak boleh berubah");
+        let visited = mock_state.visited_paths.lock().await;
+        let new_visits = visited.iter().filter(|p| p.as_str() == "/thread/new").count();
+        // new_page + reload per attempt: bagian 3 (2) + pesan 1 (2) = 4;
+        // pesan 2 TIDAK boleh menambah kunjungan /thread/new.
+        assert_eq!(new_visits, 4, "pesan 2 tidak boleh membuka /thread/new, kunjungan: {visited:?}");
+        let cont_visits = visited
+            .iter()
+            .filter(|p| p.as_str() == "/thread/mock-thread-2")
+            .count();
+        assert_eq!(
+            cont_visits, 2,
+            "pesan 2 harus navigasi ke /thread/mock-thread-2 (new_page+reload), kunjungan: {visited:?}"
+        );
+        drop(visited);
+        let img_ids2 = client.take_assistant_images(attempt2).await;
+        assert_eq!(img_ids2.len(), 3, "pesan 2 juga membawa 3 gambar");
+
+        // 4c. Thread tersimpan hilang (mock redirect ke /thread/new):
+        // fallback thread baru + id diperbarui + prompt lipatan lagi.
+        crate::models::set_conversation_thread_id(&pg.pool, conv.id, "hilang-123")
+            .await
+            .expect("set thread hilang");
+        let attempt3 = uuid::Uuid::new_v4();
+        let msg3 = [
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "siapa kamu?".to_string(),
+            },
+            UpstreamMessage {
+                role: "assistant".to_string(),
+                content: "saya Muse.".to_string(),
+            },
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "halo lagi".to_string(),
+            },
+        ];
+        let (raw3, ans3) = drain_chat(&client, &msg3, &guest_ctx(attempt3)).await;
+        assert!(raw3.contains("data: [DONE]"), "pesan 3 harus [DONE]");
+        assert!(ans3.contains("Halo dari mock!"), "pesan 3: {ans3:?}");
+        let prompts = mock_state.prompts.lock().await;
+        assert_eq!(prompts.len(), 4);
+        assert_eq!(
+            prompts[3],
+            "User:\nsiapa kamu?\n\nAssistant:\nsaya Muse.\n\nUser:\nhalo lagi",
+            "thread hilang -> thread baru: prompt harus lipatan lagi"
+        );
+        drop(prompts);
+        let tid3 = crate::models::get_conversation_thread_id(&pg.pool, conv.id)
+            .await
+            .expect("baca thread");
+        assert_eq!(
+            tid3.as_deref(),
+            Some("mock-thread-3"),
+            "id thread harus diperbarui ke thread baru"
+        );
+        let visited = mock_state.visited_paths.lock().await;
+        assert!(
+            visited.iter().any(|p| p == "/thread/hilang-123"),
+            "browser harus mencoba thread tersimpan dulu, kunjungan: {visited:?}"
+        );
+        drop(visited);
+        let img_ids3 = client.take_assistant_images(attempt3).await;
+        assert_eq!(img_ids3.len(), 3, "pesan 3 juga membawa 3 gambar");
+
+        let _ = std::fs::remove_dir_all(&upload_dir);
     })
     .await;
     assert!(res.is_ok(), "tes e2e kehabisan waktu 240 dtk");

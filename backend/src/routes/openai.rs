@@ -19,6 +19,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use super::AppState;
 use crate::auth;
@@ -224,6 +225,10 @@ pub async fn chat_completions(
         user_id: Some(caller.user.id),
         role: caller.limits.role.clone(),
         conversation_id: None,
+        // /v1 tidak punya pesan untuk dikaitkan gambar — attempt tetap
+        // diberi id (dipakai native sebagai kunci internal saja).
+        attempt_id: Uuid::new_v4(),
+        guest_device_id: None,
     };
     if req.stream {
         let stream = state

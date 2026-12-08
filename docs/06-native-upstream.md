@@ -213,7 +213,14 @@ muse2api melipat `messages[]` ala OpenAI menjadi SATU string prompt:
 dilipat ke prompt. Tapi bila tab hangat dipakai ulang, tab itu JUGA
 menyimpan histori thread — jadi histori bisa terlihat dua kali oleh model.
 Desain AiSenpai (§9, keputusan D11) memakai thread baru per request agar
-perilaku ini tidak terjadi.
+perilaku ini tidak terjadi. **DIBALIK 8 Des 10:38 WIB (D14, laporan Rams):
+satu percakapan web = satu thread muse.ai yang dipakai ulang** (kolom
+`conversations.upstream_thread_id`, migrasi 0005). Saat MELANJUTKAN thread
+tersimpan, yang dikirim HANYA turn user baru verbatim — tanpa lipatan
+histori — karena thread itu sendiri sudah menyimpan histori; melipat lagi
+berarti histori terlihat dua kali. Lipatan §1.5 hanya dipakai saat thread
+baru (belum ada id tersimpan, atau thread tersimpan hilang dan jatuh
+kembali ke `/thread/new`).
 
 ### 1.6 Model
 
@@ -322,9 +329,10 @@ Semua di belakang bearer `MUSE2API_KEY` (key itu sekaligus key admin):
 | D8 | **Enkripsi at rest AES-256-GCM**, kunci `COOKIE_ENC_KEY` dari env (base64 32 byte, dibuat acak saat install). Cookie tidak pernah muncul utuh di log, respons API, atau dashboard — hanya label + nama-nama cookie + mask. | Sama pola dengan rahasia lain di schema ini (hanya hash/prefix yang disimpan — lihat `api_keys`, `email_otps`, `sessions`). |
 | D9 | **Migrasi dual-path dengan flag `UPSTREAM_MODE=muse2api|native`** (default `muse2api` sampai cutover). | Native dibangun di samping path lama; rollback = balikkan env (§12). |
 | D10 | **Tamu: pin per-conversation ke cookie yang BELUM dipakai VIP/free.** Tamu tidak punya `user_id`, jadi tanpa assignment permanen. Saat conversation tamu dibuat, pilih cookie `status='active'` yang belum dirujuk assignment mana pun (`is_guest=false`, least-loaded sehat saat itu); bila pool unassigned kosong, pakai cookie khusus public/tamu yang ditandai admin (`is_guest=true`, §3). Bila cookie pin tamu mati/habis, conversation tamu fallback ke cookie unassigned sehat lain, lalu ke cookie tamu. Cookie tamu tidak pernah masuk assignment VIP/free. | **Dijawab Rams 8 Des 05:42 WIB (Q2).** |
-| D11 | **Thread baru per request** (`/thread/new`), tanpa warm-tab reuse di fase 1. | Stateless dan dapat diprediksi; cocok dengan kontrak `/v1` yang stateless; menghindari quirk "histori terlihat dua kali" (§1.5). Warm-tab reuse adalah optimasi fase lanjut (token pertama ~2 dtk vs navigasi baru). |
+| D11 | **Thread baru per request** (`/thread/new`), tanpa warm-tab reuse di fase 1. | Stateless dan dapat diprediksi; cocok dengan kontrak `/v1` yang stateless; menghindari quirk "histori terlihat dua kali" (§1.5). Warm-tab reuse adalah optimasi fase lanjut (token pertama ~2 dtk vs navigasi baru). **DIBALIK 8 Des 10:38 WIB (D14):** satu percakapan web = satu thread muse.ai yang dipakai ulang; thread baru per request hanya untuk `/v1` (stateless) dan "Uji chat". Alasan pembalikan: laporan Rams — satu chat web menghasilkan dua thread muse.ai (kirim foto vs minta gambar) dan gambar balasan tidak sampai ke web. |
 | D12 | **Prompt folding di dalam client native** (setara `build_chat_prompt` muse2api, §1.5). | AiSenpai hari ini mengirim `messages[]` lengkap ke muse2api dan muse2api yang melipat; setelah muse2api dicabut, pelipatan harus terjadi di dalam backend kita. |
 | D13 | **Auto-rotasi `Set-Cookie` + pengingat expiry (MEMBALIKKAN D5 bagian "tanpa auto-merge").** Backend mengikuti rotasi dari respons `GET /api/session` (merge per-nama, §6.4/§16) dan memperingatkan expiry <6 jam (lencana dashboard + audit log transisi saja). | **Keputusan Rams 8 Des 07:58 WIB** ("Gas, buat auto-rotasi + pengingat expiry"). Alasan: `/api/session` sudah terbukti live mengembalikan `Set-Cookie` (tercatat "Rotasi tercatat" 8 Des 07:56 WIB di dashboard) dan muse2api memang menggabungkan rotasi ke pool-nya. Ini sekaligus eksperimen Q3: data rotasi yang tercatat akan menjawab apakah `/api/session` memperpanjang `hatch_vml`. |
+| D14 | **Persistensi thread + penangkapan gambar balasan asisten (MEMBALIKKAN D11).** (1) Satu percakapan web (`/api/chat`) memakai ulang satu thread muse.ai: id thread disimpan di `conversations.upstream_thread_id` (migrasi 0005, nullable) dan ditulis segera setelah navigasi mendarat di `/thread/<id>`; percakapan baru → `/thread/new` lalu id ditangkap dari URL hasil; thread tersimpan yang hilang (redirect ke `/thread/new`) → buka thread baru + perbarui id. (2) Saat melanjutkan thread, prompt = HANYA turn user baru verbatim (tanpa lipatan histori); thread baru tetap memakai lipatan `prompt.rs` (§1.5). (3) Gambar di bubble asisten ditangkap: `<img>` di bubble terakhir diunduh di konteks browser (cookie sesi ikut; `https`/`blob:`/`data:`), disimpan lewat service uploads (`kind=image`, maks 10 MB/gambar, maks 5/balasan, dedupe src, oversize/gagal di-skip + warn-log — chat tidak digagalkan), lalu ditautkan ke pesan asisten sebagai `message_attachments` sehingga `GET /api/conversations/:id` mengembalikannya dan web merendernya di galeri bubble (snippet `attGallery`, dipakai cabang user DAN asisten). SSE teks tidak berubah. | **Keputusan Rams 8 Des 10:38 WIB** ("gas bre perbaiki" — 2 screenshot: gambar kucing muncul di muse.ai tapi tidak sampai ke web; satu chat web membuat dua thread muse.ai). Hanya path native; **mode muse2api tetap text-only** (tidak ada thread reuse, tidak ada gambar balasan). `/v1` stateless dan "Uji chat" tetap thread baru per request. Percakapan lama (id null) membuka thread baru pada pesan pertama pasca-fix lalu menguncinya. Tamu memakai mekanisme yang sama. Batasan: gambar lintas origin yang CDN-nya tidak mengizinkan CORS tidak bisa di-fetch di halaman dan di-skip; gambar bisa jadi orphan bila pesan asisten tidak pernah tersimpan (stream kosong) — TODO cleanup yang sama seperti upload orphan. |
 
 ## 3. Skema DB baru — draft migrasi 0002
 
@@ -869,11 +877,18 @@ POST /api/chat (tidak berubah) / POST /v1/chat/completions (tidak berubah)
           'dead', lepas mutex, FALLBACK ke slot berikutnya dalam set
           (§5.2) — ulangi dari langkah 3 pada cookie baru; bila set
           habis, gagalkan request (pesan §5.3).
-       4. browser: buka /thread/new, injeksi cookie, isi prompt,
-          klik Send (atau fallback Enter)
+       4. browser: navigasi ke thread tersimpan (`/thread/<id>` dari
+          `conversations.upstream_thread_id`, D14) bila ada, atau
+          `/thread/new` bila belum ada / thread hilang; injeksi cookie;
+          tangkap id thread dari URL hasil navigasi dan simpan ke DB
+          segera (sebelum streaming); isi prompt — HANYA turn user baru
+          verbatim bila melanjutkan thread, lipatan `prompt.rs` bila
+          thread baru — lalu klik Send (atau fallback Enter)
        5. polling bubble tiap 60 ms -> delta teks -> ubah ke chunk SSE
           OpenAI (bentuk SAMA seperti muse2api: delta role dulu,
-          lalu delta content, lalu finish_reason stop, lalu [DONE])
+          lalu delta content, lalu finish_reason stop, lalu [DONE]);
+          polling juga membaca `<img>` di bubble asisten terakhir
+          (D14, §9.5)
        6. deteksi error dari teks/DOM (§1.4): kuota (teks cocok regex)
           -> tandai cookie 'rate_limited'; bila BELUM ada chunk
           ter-yield, FALLBACK ke slot berikutnya dan ulangi request
@@ -927,6 +942,55 @@ POST /api/chat (tidak berubah) / POST /v1/chat/completions (tidak berubah)
   browser ~600 MB idle, ~870 MB puncak. RAM VPS Rams bebas 6 GB
   (jawaban Q4, 8 Des 05:42 WIB) — Chromium + backend + Postgres muat
   nyaman; `NATIVE_CONCURRENCY` awal 4 (§11).
+
+### 9.5 Persistensi thread + gambar balasan asisten (D14)
+
+Diimplementasikan 8 Des ~10:39–11:00 WIB, lokal saja (BELUM di-push,
+BELUM di-deploy — produksi masih mode muse2api, jadi efeknya baru
+terlihat setelah trial mode native + "Uji chat" lolos).
+
+- **Skema:** migrasi 0005 (`backend/migrations/0005_thread_sync.sql`,
+  + `backend/schema.sql`): `conversations.upstream_thread_id TEXT`
+  nullable. Installer sudah me-loop `backend/migrations/*.sql`
+  (langkah 6b) — tidak ada perubahan installer. Jumlah tabel tetap 19
+  (kolom, bukan tabel); diuji di PG16 sementara: fresh (schema +
+  0001→0005) = 19 tabel + kolom ada; DB lama (kolom di-drop) + apply
+  0005 dua kali = kolom kembali + idempoten.
+- **Alur thread:** `ChatContext` membawa `conversation_id`; client
+  native membaca id tersimpan (`resolve_plan`) dan membuka
+  `https://muse.ai/thread/<id>` (helper `thread_url_for` /
+  `thread_id_from_url` di `browser.rs`). Id thread dikirim ke route
+  lewat event `BrowserEvent::ThreadResolved` dan disimpan segera
+  (`set_conversation_thread_id`) — sebelum streaming dimulai — supaya
+  fallback percobaan berikutnya memakai id terbaru. Thread hilang
+  (redirect ke `/thread/new`) → prompt kembali ke lipatan + id
+  diperbarui ke thread baru. `/v1` (tanpa conversation) dan "Uji chat"
+  tetap thread baru per request.
+- **Gambar:** `POLL_JS` mengembalikan `images` (src absolut dari
+  `<img>` di bubble asisten terakhir); saat selesai, gambar diunduh
+  di konteks browser (`fetch` + `credentials:'include'` untuk `https`/
+  `blob:`, parse langsung untuk `data:`), MIME di-sniff ulang dari
+  byte (harus `image/*`), maks 10 MB/gambar + maks 5/balasan, dedupe
+  per src; disimpan lewat service uploads yang sama (`kind=image`,
+  owner = user/tamu chat itu) lalu ditautkan ke pesan asisten
+  (`attach_assistant_images` di `routes/chat.rs`, non-stream + stream
+  background task). Kegagalan/oversize di-skip + warn-log, tidak
+  pernah menggagalkan chat. SSE teks tidak berubah.
+- **Web:** galeri lampiran di `ChatRoom.svelte` diekstrak ke snippet
+  `attGallery(atts)` dan dirender di cabang pesan user DAN asisten
+  (sebelumnya hanya user). `attachmentSrc` sudah menangani tamu
+  (`?device=`) untuk semua pesan. Diverifikasi Playwright mock 12/12
+  (`aisenpai-assistant-gallery-check.js`): galeri asisten tampil +
+  src benar + gambar termuat, teks tetap di bawah galeri, regresi
+  galeri user, lightbox + Escape, 390px + 1280px overflowX=false.
+- **E2E backend:** `native_e2e_mock` bagian 4 (mock thread + `<img>`):
+  pesan ke-2 di percakapan yang sama memakai ulang `/thread/<id>`
+  yang sama (`/thread/new` tidak dikunjungi lagi) dan prompt-nya
+  hanya turn baru verbatim; 3 gambar tersimpan + tertaut + muncul di
+  payload conversation; thread tersimpan yang hilang (`hilang-*`
+  → 302 ke `/thread/new`) → fallback thread baru + id diperbarui.
+  Full suite: `cargo test` 75/75 (paralel, TMPDIR=/tmp),
+  `cargo check` 0 error 0 warning.
 
 ## 10. Health check & keepalive (background task)
 

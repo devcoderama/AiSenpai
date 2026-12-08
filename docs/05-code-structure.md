@@ -953,7 +953,7 @@ Modul 10 Fase 2 (client native).
     tiap file pendefinisinya ada di manifest (lihat
     `~/AGENTS.md`).
 26. ✅ Fix menu/popover tidak bisa diklik — stacking context
-    kaca (8 Des ~10:17 WIB, lokal saja, BELUM di-push/deploy;
+    kaca (8 Des ~10:17 WIB; DI-PUSH 8 Des ~10:28 WIB commit `99793dd5`, Vercel web READY, CSS baru terverifikasi live di apex;
     dibuktikan live di browser 10:14–10:16 WIB, login GitHub:
     menu attach terbuka tapi Foto/Video/File tidak bereaksi,
     dropdown model juga tidak bisa diklik — klik malah menutup
@@ -999,6 +999,63 @@ Modul 10 Fase 2 (client native).
     dibuktikan ulang dengan spy writeText + readText, keduanya
     cocok. Yang BELUM: bukti di HP nyata (tes ini di
     Chromium lokal + mock).
+
+27. ✅ Persistensi thread + gambar balasan asisten (D14, 8 Des
+    ~10:39–11:00 WIB, lokal saja, BELUM di-push/deploy; produksi
+    masih mode muse2api — efeknya baru terlihat setelah trial
+    mode native + "Uji chat" lolos). Laporan Rams 10:38 WIB
+    (2 screenshot): gambar kucing muncul di muse.ai tapi tidak
+    sampai ke web; satu chat web membuat DUA thread muse.ai
+    (a10fce69 kirim foto, 62297d81 minta gambar) — harusnya satu
+    chat web = satu thread. Akar: D11 memang "thread baru per
+    request"; client native hanya membaca TEKS bubble asisten.
+    Perubahan backend: migrasi 0005
+    (`conversations.upstream_thread_id TEXT`, + schema.sql;
+    installer sudah me-loop migrasi — tanpa perubahan installer;
+    jumlah tabel TETAP 19); `browser.rs` helper
+    `thread_id_from_url`/`thread_url_for` + `BrowserChatRequest`
+    (`prompt_new`/`prompt_continue`/`stored_thread_id`/
+    `capture_images`) + `POLL_JS` kembalikan `images` +
+    unduh di konteks browser (fetch https/blob:, parse data:,
+    MIME re-sniff, ≤10 MB/gambar, maks 5, dedupe src, gagal/
+    oversize di-skip + warn) + event `ThreadResolved` (id
+    disimpan ke DB segera, sebelum streaming); `client.rs`
+    `ChatPlan` + `drive_chat_inner` (prompt lanjut = turn baru
+    verbatim saja; thread hilang → lipatan + id baru) +
+    `save_result_images` (lewat service uploads, owner =
+    user/tamu chat) + `take_assistant_images`; `routes/chat.rs`
+    `attempt_id` + `attach_assistant_images` (tautkan ke pesan
+    asisten; non-stream + stream); `/v1` + "Uji chat" tetap
+    thread baru. Perubahan web: galeri lampiran
+    `ChatRoom.svelte` diekstrak ke snippet `attGallery(atts)`
+    dan dirender di pesan user DAN asisten (sebelumnya hanya
+    user). Verifikasi: `cargo check` 0 error 0 warning;
+    `cargo test` **75/75 paralel** (TMPDIR=/tmp; perbaikan
+    flake port temp-PG: basis port tes uploads 15432 →
+    15832, karena dua e2e menghitung port yang sama dari
+    PID); e2e bagian 4 (mock thread + `<img>`): pesan ke-2
+    pakai ulang thread yang sama, prompt hanya turn baru,
+    3 gambar tersimpan + tertaut + muncul di payload,
+    thread hilang → fallback + id diperbarui; migrasi PG16
+    sementara: fresh = 19 tabel + kolom ada, DB lama +
+    0005 2x = kolom kembali + idempoten; web `npm run check`
+    0/0 + build lolos; Playwright mock galeri asisten
+    (`aisenpai-assistant-gallery-check.js`) **12/12** —
+    galeri asisten + src upl-9 + gambar termuat, lightbox +
+    Escape, 390px + 1280px overflowX=false. Jebakan saat
+    kerja: (1) VM reboot ~03:51 UTC — PostgreSQL apt hilang,
+    install ulang ~7 mnt; (2) edit script Python pertama
+    memotong `ChatRoom.svelte` (regex `{/if}` menemukan
+    penutup yang salah setelah snippet disisip) — dipulihkan
+    dari remote HEAD 99793dd5 via `get_file_contents`, lalu
+    edit ulang dengan guard `atts` + asersi; (3) klik
+    lightbox mock gagal karena PNG 1x1 membuat tombol
+    galeri 1px (flex + align-items:flex-end) — diganti PNG
+    320x240 realistis. Batasan: hanya path native (muse2api
+    tetap text-only); gambar lintas origin tanpa CORS
+    di-skip; orphan bila pesan asisten tidak tersimpan;
+    gambar sangat kecil merender kecil di galeri (CSS
+    `width:100%` pada flex item berukuran konten).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

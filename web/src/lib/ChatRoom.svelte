@@ -765,6 +765,59 @@
 	</div>
 {/snippet}
 
+{#snippet attGallery(atts: Attachment[])}
+{#if atts?.length}
+									<div class="att-gallery">
+										{#each atts as att (att.id)}
+											{#if att.kind === 'image'}
+												<button
+													type="button"
+													class="att-img-btn"
+													aria-label={$dict.chat.attachViewFull}
+													title={att.filename}
+													onclick={() => (lightbox = att)}
+												>
+													<img
+														class="att-img"
+														src={attachmentSrc(att)}
+														alt={att.filename}
+														loading="lazy"
+													/>
+												</button>
+											{:else if att.kind === 'video'}
+												<video
+													class="att-video"
+													src={attachmentSrc(att)}
+													controls
+													preload="metadata"
+													playsinline
+												>
+													<!-- Video unggahan user tidak punya caption. -->
+													<track kind="captions" />
+												</video>
+											{:else}
+												<a
+													class="att-file"
+													href={attachmentSrc(att)}
+													download={att.filename}
+													title={att.filename}
+												>
+													<span class="att-file-icon" aria-hidden="true">
+														<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+													</span>
+													<span class="att-file-meta">
+														<span class="att-file-name">{att.filename}</span>
+														<span class="att-file-size">
+															{formatFileSize(att.size)} · {$dict.chat.attachDownload}
+														</span>
+													</span>
+												</a>
+											{/if}
+										{/each}
+									</div>
+								{/if}
+{/snippet}
+
 <div class="chat-shell">
 	{#if sidebarOpen && isMobile()}
 		<button class="backdrop" aria-label={$dict.common.close} onclick={() => (sidebarOpen = false)}></button>
@@ -1065,62 +1118,14 @@
 					{#each messages as m, i (i)}
 						{#if m.role === 'user'}
 							<div class="msg user">
-								{#if m.attachments?.length}
-									<div class="att-gallery">
-										{#each m.attachments as att (att.id)}
-											{#if att.kind === 'image'}
-												<button
-													type="button"
-													class="att-img-btn"
-													aria-label={$dict.chat.attachViewFull}
-													title={att.filename}
-													onclick={() => (lightbox = att)}
-												>
-													<img
-														class="att-img"
-														src={attachmentSrc(att)}
-														alt={att.filename}
-														loading="lazy"
-													/>
-												</button>
-											{:else if att.kind === 'video'}
-												<video
-													class="att-video"
-													src={attachmentSrc(att)}
-													controls
-													preload="metadata"
-													playsinline
-												>
-													<!-- Video unggahan user tidak punya caption. -->
-													<track kind="captions" />
-												</video>
-											{:else}
-												<a
-													class="att-file"
-													href={attachmentSrc(att)}
-													download={att.filename}
-													title={att.filename}
-												>
-													<span class="att-file-icon" aria-hidden="true">
-														<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
-													</span>
-													<span class="att-file-meta">
-														<span class="att-file-name">{att.filename}</span>
-														<span class="att-file-size">
-															{formatFileSize(att.size)} · {$dict.chat.attachDownload}
-														</span>
-													</span>
-												</a>
-											{/if}
-										{/each}
-									</div>
-								{/if}
+															{@render attGallery(m.attachments ?? [])}
 								{#if m.content}
 									<div class="msg-content">{m.content}</div>
 								{/if}
 							</div>
 						{:else if m.content}
 							<div class="msg assistant">
+							{@render attGallery(m.attachments ?? [])}
 								<div class="msg-content">
 									<Markdown content={m.content} />
 								</div>

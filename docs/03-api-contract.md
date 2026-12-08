@@ -148,6 +148,16 @@ Request:
   file itu ada dan merespons berdasarkan NAMA + deskripsi user, bukan
   isinya. Vision (AI benar-benar melihat foto) adalah Q9 / follow-up,
   BUKAN fase ini — UI tidak boleh menjanjikan vision.
+- **Lampiran pada pesan ASISTEN — HANYA mode native (D14, 8 Des
+  2026)**: bila upstream menghasilkan gambar (mis. AI membuat
+  gambar kucing), client native menangkap `<img>` di bubble
+  asisten, mengunduhnya, dan menautkannya ke pesan asisten sebagai
+  `message_attachments` — jadi `GET /api/conversations/:id` bisa
+  mengembalikan `"attachments"` pada pesan asisten juga (maks 5
+  gambar/balasan, `kind=image`, ≤10 MB/gambar; gagal/oversize
+  di-skip tanpa menggagalkan chat). Web merendernya di galeri
+  bubble asisten (snippet `attGallery`). **Mode muse2api tetap
+  text-only**: pesan asisten tidak pernah membawa lampiran.
 
 ### Lampiran — `POST /api/uploads` dan `GET /api/uploads/:id`
 

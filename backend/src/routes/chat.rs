@@ -387,6 +387,12 @@ pub async fn chat(
             Caller::Guest { .. } => "guest".to_string(),
         },
         conversation_id: Some(conversation.id),
+        // Id unik per request (kunci gambar balasan native, D14).
+        attempt_id: Uuid::new_v4(),
+        guest_device_id: match &caller {
+            Caller::User { .. } => None,
+            Caller::Guest { device_id, .. } => Some(device_id.clone()),
+        },
     };
 
     // 9. Panggil upstream + teruskan jawaban ke client.
@@ -396,6 +402,8 @@ pub async fn chat(
         user_id,
         model_slug: req.model.clone(),
         prompt_tokens: prompt_estimate,
+        attempt_id: ctx.attempt_id,
+        upstream: state.upstream.clone(),
     });
     if req.stream {
         Ok(
@@ -424,7 +432,12 @@ pub async fn chat(
             .unwrap_or("")
             .to_string();
         let completion_estimate = tokens::estimate_tokens(&content);
-        save_assistant_message(&save_ctx, &content, completion_estimate).await?;
+        let saved_id = save_assistant_message(&save_ctx, &content, completion_estimate).await?;
+        // Gambar balasan native (D14): kaitkan ke pesan asisten yang
+        // baru disimpan (bila ada — mode muse2api selalu kosong).
+        if let Some(mid) = saved_id {
+            attach_assistant_images(&save_ctx, mid).await;
+        }
         let usage = json!({
             "prompt_tokens": prompt_estimate,
             "completion_tokens": completion_estimate,
@@ -493,18 +506,22 @@ struct SaveContext {
     user_id: Option<Uuid>,
     model_slug: String,
     prompt_tokens: i64,
+    /// Id unik request chat ini (kunci gambar balasan native, D14).
+    attempt_id: Uuid,
+    /// Client upstream (untuk mengambil gambar balasan native).
+    upstream: upstream::UpstreamClient,
 }
 
 async fn save_assistant_message(
     ctx: &SaveContext,
     content: &str,
     completion_estimate: i64,
-) -> AppResult<()> {
+) -> AppResult<Option<Uuid>> {
     if content.is_empty() {
-        return Ok(()); // tidak ada jawaban -> tidak ada yang disimpan
+        return Ok(None); // tidak ada jawaban -> tidak ada yang disimpan
     }
     let mut tx = ctx.pool.begin().await?;
-    models::insert_message(
+    let id = models::insert_message(
         &mut tx,
         ctx.conversation_id,
         "assistant",
@@ -518,7 +535,44 @@ async fn save_assistant_message(
         limits::add_usage(&mut tx, uid, ctx.prompt_tokens + completion_estimate).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(Some(id))
+}
+
+/// Kaitkan gambar balasan asisten (native, D14) ke pesan yang baru
+/// disimpan. Gambar sudah disimpan client native sebagai upload saat
+/// stream selesai; di sini hanya mengaitkan id-nya. Kegagalan
+/// pengaitan tidak boleh menggagalkan chat (teks sudah tersimpan) —
+/// dicatat log saja.
+async fn attach_assistant_images(ctx: &SaveContext, message_id: Uuid) {
+    let ids = ctx.upstream.take_assistant_images(ctx.attempt_id).await;
+    if ids.is_empty() {
+        return;
+    }
+    let mut tx = match ctx.pool.begin().await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("gambar balasan: gagal membuka transaksi: {e}");
+            return;
+        }
+    };
+    for id in &ids {
+        match models::find_upload(&ctx.pool, *id).await {
+            Ok(Some(row)) => {
+                if let Err(e) = models::link_attachments(&mut tx, message_id, &[row]).await {
+                    tracing::warn!("gambar balasan: gagal mengaitkan {id}: {e}");
+                }
+            }
+            Ok(None) => {
+                tracing::warn!("gambar balasan: upload {id} tidak ditemukan (di-skip)");
+            }
+            Err(e) => {
+                tracing::warn!("gambar balasan: gagal memuat upload {id}: {e}");
+            }
+        }
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!("gambar balasan: gagal commit kaitan: {e}");
+    }
 }
 
 /// Streaming: teruskan tiap baris SSE upstream ke client lewat channel,
@@ -592,9 +646,15 @@ async fn stream_chat_response(
         }
         // Stream upstream selesai (atau client putus): simpan jawaban.
         let completion_estimate = tokens::estimate_tokens(&full_answer);
-        if let Err(e) = save_assistant_message(&save_ctx2, &full_answer, completion_estimate).await
-        {
-            tracing::error!("gagal menyimpan jawaban assistant: {e:?}");
+        match save_assistant_message(&save_ctx2, &full_answer, completion_estimate).await {
+            Ok(Some(mid)) => {
+                // Gambar balasan native (D14) — kaitkan ke pesan ini.
+                attach_assistant_images(&save_ctx2, mid).await;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("gagal menyimpan jawaban assistant: {e:?}");
+            }
         }
     });
     let event_stream = futures_util::stream::unfold(rx, |mut rx| async move {

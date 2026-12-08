@@ -47,6 +47,16 @@ pub struct ChatContext {
     pub role: String,
     /// None = /v1 stateless (tanpa conversation yang di-pin).
     pub conversation_id: Option<Uuid>,
+    /// Id unik per request chat (dibuat route). Client native memakai
+    /// ini sebagai kunci gambar balasan yang ia simpan, supaya route
+    /// bisa mengambil + mengaitkannya ke pesan asisten yang baru
+    /// disimpan (D14 — tanpa ini gambar tidak punya jalan pulang ke
+    /// route, karena stream SSE hanya membawa teks).
+    pub attempt_id: Uuid,
+    /// Device tamu (None = user login). Dipakai client native sebagai
+    /// pemilik upload gambar balasan (tabel uploads wajib punya
+    /// user_id ATAU guest_device_id).
+    pub guest_device_id: Option<String>,
 }
 
 /// Stream baris SSE upstream (Bytes mentah, sudah berbentuk `data: ...`).
@@ -246,6 +256,19 @@ impl UpstreamClient {
         match self {
             Self::Muse2Api(c) => c.chat_completions_once(upstream_model, messages, ctx).await,
             Self::Native(c) => c.chat_once(messages, ctx).await,
+        }
+    }
+
+    /// Ambil id upload gambar balasan asisten untuk satu attempt
+    /// (D14). Dipanggil route SESUDAH menyimpan pesan asisten, lalu
+    /// dikaitkan ke pesan itu. Mode muse2api: selalu kosong (text-only).
+    /// Mode native: kosong bila tidak ada gambar / attempt belum selesai
+    /// (menunggu maks ~2 dtk — menutup balapan saat client putus
+    /// di tengah stream).
+    pub async fn take_assistant_images(&self, attempt_id: Uuid) -> Vec<Uuid> {
+        match self {
+            Self::Muse2Api(_) => Vec::new(),
+            Self::Native(c) => c.take_assistant_images(attempt_id).await,
         }
     }
 }

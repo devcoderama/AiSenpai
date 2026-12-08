@@ -324,6 +324,10 @@ CREATE TABLE IF NOT EXISTS conversations (
   guest_ip_hash   CHAR(64),
   title           TEXT,
   model_slug      TEXT NOT NULL REFERENCES models (slug),
+  -- D14 (8 Des 2026): id thread muse.ai yang dikunci ke conversation
+  -- ini (satu conversation web = satu thread upstream, dipakai ulang).
+  -- NULL = belum ada pesan yang terkirim pasca-migrasi 0005.
+  upstream_thread_id TEXT,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at      TIMESTAMPTZ,

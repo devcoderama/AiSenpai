@@ -31,7 +31,7 @@ use crate::models::cookies;
 use crate::services::cookie_crypto;
 use crate::services::upstream::{chunk_content, ChatContext, UpstreamError, UpstreamMessage};
 
-use super::browser::{run_browser_chat, BrowserEvent, BrowserOutcome};
+use super::browser::{run_browser_chat, BrowserEvent, BrowserOutcome, DownloadedImage};
 use super::pool::{self, NativePool};
 use super::prompt::fold_prompt;
 use super::session::probe_session;
@@ -56,6 +56,13 @@ struct ChatPlan {
     role: String,
     conversation_id: Option<Uuid>,
     start_cookie: Uuid,
+    /// Id thread muse.ai tersimpan conversation ini (D14). None =
+    /// belum ada (thread baru) atau /v1 stateless.
+    thread_id: Option<String>,
+    /// Id unik per request (kunci gambar balasan, lihat upstream.rs).
+    attempt_id: Uuid,
+    /// Device tamu (pemilik upload gambar balasan bila tamu).
+    guest_device_id: Option<String>,
 }
 
 /// Client native (satu instance per proses server).
@@ -64,6 +71,14 @@ pub struct NativeClient {
     pool: PgPool,
     config: Arc<Config>,
     native_pool: Arc<NativePool>,
+    /// Gambar balasan asisten yang sudah disimpan sebagai upload,
+    /// per attempt (D14). Route mengambil + mengaitkannya ke pesan
+    /// asisten sesudah menyimpan pesan. Entri ditulis drive_chat saat
+    /// Done (atau penanda kosong saat attempt selesai tanpa gambar) —
+    /// take_assistant_images menghapusnya saat diambil, jadi tidak
+    /// menumpuk. Hanya attempt /api/chat (ada conversation) yang
+    /// dilacak; /v1 tidak (tidak ada pesan untuk dikaitkan).
+    image_uploads: Arc<tokio::sync::Mutex<std::collections::HashMap<Uuid, Vec<Uuid>>>>,
 }
 
 impl NativeClient {
@@ -73,7 +88,26 @@ impl NativeClient {
             pool,
             config,
             native_pool,
+            image_uploads: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         }
+    }
+
+    /// Ambil id upload gambar balasan satu attempt (D14). Dipanggil
+    /// route sesudah menyimpan pesan asisten. Menunggu maks ~2 dtk
+    /// bila entri belum ada (menutup balapan saat client putus di
+    /// tengah stream — drive_chat mungkin masih menyimpan gambar).
+    /// Entri dihapus saat diambil (satu attempt = satu pesan).
+    pub async fn take_assistant_images(&self, attempt_id: Uuid) -> Vec<Uuid> {
+        for _ in 0..20 {
+            {
+                let mut map = self.image_uploads.lock().await;
+                if let Some(ids) = map.remove(&attempt_id) {
+                    return ids;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Vec::new()
     }
 
     /// Tentukan cookie awal untuk satu request chat (§5.2).
@@ -92,6 +126,13 @@ impl NativeClient {
                 let pin = cookies::get_conversation_pin(&self.pool, cid)
                     .await
                     .map_err(|e| UpstreamError::Browser(format!("gagal membaca pin: {e}")))?;
+                // Thread tersimpan (D14) — dibaca di sini supaya satu
+                // tempat dengan pin; None = thread baru.
+                let thread_id = crate::models::get_conversation_thread_id(&self.pool, cid)
+                    .await
+                    .map_err(|e| {
+                        UpstreamError::Browser(format!("gagal membaca thread: {e}"))
+                    })?;
                 let start = match pin {
                     Some(p) => p,
                     None => {
@@ -114,6 +155,9 @@ impl NativeClient {
                     role: ctx.role.clone(),
                     conversation_id: Some(cid),
                     start_cookie: start,
+                    thread_id,
+                    attempt_id: ctx.attempt_id,
+                    guest_device_id: ctx.guest_device_id.clone(),
                 })
             }
             None => {
@@ -126,6 +170,9 @@ impl NativeClient {
                     role: ctx.role.clone(),
                     conversation_id: None,
                     start_cookie: picked,
+                    thread_id: None,
+                    attempt_id: ctx.attempt_id,
+                    guest_device_id: ctx.guest_device_id.clone(),
                 })
             }
         }
@@ -140,12 +187,25 @@ impl NativeClient {
         ctx: &ChatContext,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<Bytes, UpstreamError>> + Send>>, UpstreamError>
     {
-        let prompt = fold_prompt(messages);
         let plan = self.resolve_plan(ctx).await?;
+        // Prompt (D14): thread tersimpan -> kirim HANYA turn user baru
+        // verbatim (thread sudah menyimpan histori; melipat lagi =
+        // histori terlihat dua kali, §1.5). Thread baru -> lipatan lama.
+        let (prompt_new, prompt_continue) = match &plan.thread_id {
+            Some(_) => {
+                let last_user = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user")
+                    .map(|m| m.content.clone());
+                (fold_prompt(messages), last_user)
+            }
+            None => (fold_prompt(messages), None),
+        };
         let (tx, rx) = mpsc::channel::<String>(64);
         let this = self.clone();
         tokio::spawn(async move {
-            this.drive_chat(plan, prompt, tx).await;
+            this.drive_chat(plan, prompt_new, prompt_continue, tx).await;
         });
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv()
@@ -258,7 +318,15 @@ impl NativeClient {
         let header_clone = header.clone();
         let prompt_owned = prompt.to_string();
         let handle = tokio::spawn(async move {
-            run_browser_chat(&test_cfg, &header_clone, &prompt_owned, &page_url, btx).await
+            let req = super::browser::BrowserChatRequest {
+                prompt_new: &prompt_owned,
+                prompt_continue: None,
+                stored_thread_id: None,
+                page_url: &page_url,
+                // Uji chat tidak punya conversation untuk dikaitkan.
+                capture_images: false,
+            };
+            run_browser_chat(&test_cfg, &header_clone, &req, btx).await
         });
         // Kuras channel (delta tidak dipakai di sini — snippet diambil
         // dari full_text hasil akhir).
@@ -288,16 +356,43 @@ impl NativeClient {
     /// Mesin utama: kirim baris SSE ke `tx` (role delta -> delta content
     /// -> finish/[DONE], atau SSE error). Fallback berurutan di dalam set
     /// bila cookie pin habis/mati SEBELUM ada chunk yang di-yield (§5.2).
+    /// Pembungkus ini menandai attempt selesai (penanda kosong bila
+    /// inner tidak menyimpan gambar) supaya `take_assistant_images`
+    /// tidak menunggu sia-sia — hanya untuk /api/chat (ada conversation).
     async fn drive_chat(
         &self,
         plan: ChatPlan,
-        prompt: String,
+        prompt_new: String,
+        prompt_continue: Option<String>,
+        tx: mpsc::Sender<String>,
+    ) {
+        let attempt_id = plan.attempt_id;
+        let has_conversation = plan.conversation_id.is_some();
+        self.drive_chat_inner(plan, prompt_new, prompt_continue, tx)
+            .await;
+        if has_conversation {
+            let mut map = self.image_uploads.lock().await;
+            map.entry(attempt_id).or_insert_with(Vec::new);
+        }
+    }
+
+    /// Isi mesin utama (lihat drive_chat).
+    async fn drive_chat_inner(
+        &self,
+        plan: ChatPlan,
+        prompt_new: String,
+        prompt_continue: Option<String>,
         tx: mpsc::Sender<String>,
     ) {
         let _ = tx.send(sse_role_line()).await;
         let mut current = plan.start_cookie;
         let mut tried: Vec<Uuid> = Vec::new();
         let mut last_failure: Option<UpstreamError> = None;
+        // Id thread yang dipakai attempt ini (D14): mulai dari yang
+        // tersimpan, diperbarui saat browser melaporkan id baru
+        // (redirect / thread baru terbentuk) — attempt fallback
+        // (cookie berikutnya) memakai id TERBARU, bukan yang lama.
+        let mut live_thread_id = plan.thread_id.clone();
 
         loop {
             // Cookie yang sudah ditandai tidak aktif (oleh health check /
@@ -438,11 +533,26 @@ impl NativeClient {
             // Jalankan browser (deltas mengalir lewat channel).
             let (btx, mut brx) = mpsc::channel::<BrowserEvent>(64);
             let cfg = Arc::clone(&self.config);
-            let page_url = cfg.muse_chat_url.clone();
+            // URL attempt ini (D14): thread tersimpan/lanjutan, atau
+            // /thread/new bila belum ada.
+            let page_url = match &live_thread_id {
+                Some(tid) => super::browser::thread_url_for(&cfg.muse_chat_url, tid),
+                None => cfg.muse_chat_url.clone(),
+            };
             let header_clone = header.clone();
-            let prompt_clone = prompt.clone();
+            let prompt_new_clone = prompt_new.clone();
+            let prompt_continue_clone = prompt_continue.clone();
+            let stored_thread_clone = live_thread_id.clone();
+            let capture_images = plan.conversation_id.is_some();
             let handle = tokio::spawn(async move {
-                run_browser_chat(&cfg, &header_clone, &prompt_clone, &page_url, btx).await
+                let req = super::browser::BrowserChatRequest {
+                    prompt_new: &prompt_new_clone,
+                    prompt_continue: prompt_continue_clone.as_deref(),
+                    stored_thread_id: stored_thread_clone.as_deref(),
+                    page_url: &page_url,
+                    capture_images,
+                };
+                run_browser_chat(&cfg, &header_clone, &req, btx).await
             });
             let mut yielded_any = false;
             while let Some(ev) = brx.recv().await {
@@ -455,6 +565,19 @@ impl NativeClient {
                     }
                     BrowserEvent::Error { error_type, message } => {
                         let _ = tx.send(sse_error_line(&error_type, &message)).await;
+                    }
+                    // Browser mendarat di thread (D14): kunci segera ke
+                    // conversation + pakai untuk attempt berikutnya.
+                    BrowserEvent::ThreadResolved(tid) => {
+                        if live_thread_id.as_deref() != Some(tid.as_str()) {
+                            live_thread_id = Some(tid.clone());
+                            if let Some(cid) = plan.conversation_id {
+                                let _ = crate::models::set_conversation_thread_id(
+                                    &self.pool, cid, &tid,
+                                )
+                                .await;
+                            }
+                        }
                     }
                 }
             }
@@ -482,6 +605,31 @@ impl NativeClient {
             match result.outcome {
                 BrowserOutcome::Done => {
                     let _ = cookies::touch_cookie_usage(&self.pool, current).await;
+                    // Id thread akhir (D14): /thread/new baru mendapat
+                    // id sesudah pesan terkirim — kunci sekarang bila
+                    // belum tercatat lewat event (atau berbeda).
+                    // (Tidak perlu memperbarui live_thread_id: Done
+                    // langsung return, tidak ada attempt berikutnya.)
+                    if let Some(tid) = &result.thread_id {
+                        if live_thread_id.as_deref() != Some(tid.as_str()) {
+                            if let Some(cid) = plan.conversation_id {
+                                let _ = crate::models::set_conversation_thread_id(
+                                    &self.pool, cid, tid,
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                    // Gambar balasan (D14): simpan sebagai upload milik
+                    // pemanggil chat ini; route mengaitkannya ke pesan
+                    // asisten sesudah pesan disimpan.
+                    if plan.conversation_id.is_some() && !result.images.is_empty() {
+                        let ids = self.save_result_images(&plan, &result.images).await;
+                        if !ids.is_empty() {
+                            let mut map = self.image_uploads.lock().await;
+                            map.insert(plan.attempt_id, ids);
+                        }
+                    }
                     let _ = tx.send(sse_finish_line()).await;
                     let _ = tx.send(sse_done_line()).await;
                     return;
@@ -618,6 +766,60 @@ impl NativeClient {
                 let _ = cookies::set_conversation_pin(&self.pool, cid, next).await;
             }
         }
+    }
+
+    /// Simpan gambar balasan asisten sebagai upload (D14): file di disk
+    /// (UPLOAD_DIR, nama UUID — pola sama seperti POST /api/uploads)
+    /// + baris `uploads` milik pemanggil chat ini. Kegagalan satu
+    /// gambar (disk penuh, DB error) hanya me-skip gambar itu + log —
+    /// teks jawaban tidak boleh gagal karena gambar.
+    /// Mengembalikan id upload yang berhasil (untuk dikaitkan route).
+    async fn save_result_images(
+        &self,
+        plan: &ChatPlan,
+        images: &[DownloadedImage],
+    ) -> Vec<Uuid> {
+        let mut ids = Vec::new();
+        for img in images {
+            tracing::debug!(
+                "gambar balasan disimpan: {} ({} byte) <- {}",
+                img.filename,
+                img.bytes.len(),
+                img.src
+            );
+            let id = Uuid::new_v4();
+            if let Err(e) =
+                tokio::fs::create_dir_all(&self.config.upload_dir).await
+            {
+                tracing::warn!("gambar balasan: gagal membuat direktori upload: {e}");
+                continue;
+            }
+            let path = self.config.upload_dir.join(id.to_string());
+            if let Err(e) = tokio::fs::write(&path, &img.bytes).await {
+                tracing::warn!("gambar balasan: gagal menyimpan file: {e}");
+                continue;
+            }
+            let guest_device = plan.guest_device_id.as_deref();
+            match crate::models::create_upload(
+                &self.pool,
+                id,
+                plan.user_id,
+                guest_device,
+                &img.filename,
+                &img.mime,
+                img.bytes.len() as i64,
+                "image",
+            )
+            .await
+            {
+                Ok(()) => ids.push(id),
+                Err(e) => {
+                    tracing::warn!("gambar balasan: gagal mencatat upload: {e}");
+                    let _ = tokio::fs::remove_file(&path).await;
+                }
+            }
+        }
+        ids
     }
 }
 
