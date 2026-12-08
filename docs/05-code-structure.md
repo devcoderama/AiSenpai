@@ -938,6 +938,20 @@ Modul 10 Fase 2 (client native).
     lolos, `multer` ada) sebagai commit lanjutan. Pelajaran:
     perubahan `Cargo.toml` wajib ikut `Cargo.lock` dalam push
     yang sama (lihat `~/AGENTS.md`).
+    Miss kedua, ketahuan di jalan installer berikutnya (8 Des
+    ~10:04 WIB): build mati `error[E0609]: no field
+    'upload_dir' on type 'Arc<config::Config>'` di
+    `routes/uploads.rs` (3 titik) — `backend/src/config.rs`
+    lokal SUDAH punya field `upload_dir` (ditambah subagent
+    lampiran) tapi tidak masuk daftar file laporannya sehingga
+    tidak ikut ke-push `1e38f784`. Diff remote-vs-lokal
+    membuktikan hanya config.rs yang ketinggalan (`main.rs`
+    identik — mtime-nya menipu). Perbaikan: push config.rs
+    sebagai commit lanjutan. Pelajaran kedua: manifest push
+    JANGAN disusun dari daftar laporan agen saja — verifikasi
+    dengan grep identifier baru di seluruh tree dan pastikan
+    tiap file pendefinisinya ada di manifest (lihat
+    `~/AGENTS.md`).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

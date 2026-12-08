@@ -157,6 +157,10 @@ pub struct Config {
     /// Diisi lewat env COOKIE_DOMAIN; titik di depan ditambahkan otomatis
     /// bila belum ada.
     pub cookie_domain: Option<String>,
+    /// Direktori penyimpanan file lampiran chat (foto/video/file).
+    /// Env UPLOAD_DIR; default /opt/aisenpai/uploads (dibuat installer).
+    /// Nama file di dalamnya acak UUID (tanpa path traversal).
+    pub upload_dir: std::path::PathBuf,
 }
 
 impl Config {
@@ -240,6 +244,15 @@ impl Config {
                     format!(".{v}")
                 }
             });
+        // Lampiran chat (foto/video/file): direktori penyimpanan file.
+        // Default /opt/aisenpai/uploads (dibuat installer di VPS).
+        // Di dev, isi UPLOAD_DIR di .env (mis. /tmp/aisenpai-uploads).
+        let upload_dir = std::env::var("UPLOAD_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/opt/aisenpai/uploads"));
         if upstream_mode == UpstreamMode::Muse2Api && muse2api_key.is_none() {
             return Err(
                 "MUSE2API_KEY belum diisi — chat tidak bisa jalan tanpa key upstream \
@@ -318,6 +331,7 @@ impl Config {
             oauth,
             tokopay,
             cookie_domain,
+            upload_dir,
         })
     }
 }
