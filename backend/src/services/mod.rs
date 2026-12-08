@@ -8,5 +8,6 @@ pub mod media_intent;
 pub mod muse2api_media;
 pub mod native;
 pub mod tokopay;
+pub mod tool_emulation;
 pub mod upstream;
 pub mod uploads;

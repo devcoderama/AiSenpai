@@ -209,6 +209,14 @@ Catatan belajar Rust (buat Rams):
 4. `GET /v1/models`: daftar model dari tabel `models` — hanya
    yang `status='available'`, plus yang `coming_soon` dengan
    penanda (client tidak boleh memilihnya).
+5. Tool calling (emulasi, 8 Des 2026 — butir 30): request boleh
+   membawa `tools` + `tool_choice` (maks 32); route menyuntik
+   blok instruksi ke prompt upstream, mem-parse balasan JSON model
+   jadi `tool_calls` OpenAI-compatible, dan menerjemahkan pesan
+   role `"tool"` lanjutan jadi teks upstream. Backend TIDAK
+   mengeksekusi tool. Bila tools aktif, upstream dipanggil SEKALI
+   tanpa streaming (parse butuh teks lengkap); stream=true tetap
+   dibalas SSE dari teks yang sudah lengkap.
 
 ### 3.5 Bayar VIP — Tokopay
 1. `POST /api/payments/create`: user login, pilih plan `vip` +
@@ -1207,7 +1215,38 @@ Modul 10 Fase 2 (client native).
     "jangan sebut admin di docs" — frasa "admin tanpa limit" di §7
     dihapus. Web check 0/0 + build, Playwright docs 29/29
     termasuk klik tombol salin curl + isi clipboard terverifikasi.
-    BELUM di-push.)
+    DI-PUSH 8 Des ~12:57 WIB (commit `17dc380f`, 2 file);
+    web `dpl_82a1JUXp...` BUILDING saat dicek.)
+
+30. **Emulasi tool calling (8 Des ~13:50 WIB, go-ahead Rams "token
+    boros gapapa").** Upstream text-only (UI web muse.ai via muse2api /
+    native) tidak punya `tool_calls` native — backend jadi PENERJEMAH
+    (bukan eksekutor) supaya agen (Hermes/Cline/OpenCode) bisa jalan
+    lewat `/v1`, bukan cuma chat biasa. Baru: modul
+    `backend/src/services/tool_emulation.rs` (fungsi murni + 21 unit
+    test) — `parse_tool_choice` ("auto"|"none"|"required"|fungsi
+    spesifik), `validate_tools` (maks 32, nama unik, parameters objek),
+    `render_tool_instruction` (blok instruksi disuntik sebagai pesan
+    system TERAKHIR; "required"/fungsi spesifik = WAJIB panggil),
+    `parse_tool_calls` (kandidat: seluruh teks -> blok ```json ->
+    substring '{'...'}'; validasi nama terdaftar + arguments objek +
+    field `required`; gagal -> teks biasa, request tidak digagalkan),
+    `build_tool_completion` / `build_tool_chunks` (finish_reason
+    "tool_calls", id `call_<uuid>`), `translate_history` (assistant
+    tool_calls -> `[AI memanggil tool: nama(args)]`, role "tool" ->
+    pesan user `[Hasil tool "nama": ...]` via peta id->nama).
+    `routes/openai.rs`: terima `tools` + `tool_choice` + role "tool"
+    + assistant `tool_calls` (content jadi opsional); bila tools aktif
+    panggil upstream SEKALI tanpa streaming (parse butuh teks lengkap)
+    lalu petakan — stream=true tetap dibalas SSE (chunk dirakit dari
+    teks lengkap); estimasi prompt ikut menghitung blok instruksi;
+    hasil tool tidak kena batas panjang pesan (kuota token tetap
+    menghitungnya). TIDAK BERUBAH: `/api/chat`, akuntansi token,
+    dispatch native/muse2api, installer/nginx. `cargo check` 0/0,
+    `cargo test` 104/104 (83 lama + 21 baru); web check 0/0 + build
+    lolos; halaman /docs/api diperbarui (§7 baru + contoh Hermes).
+    BELUM di-push; deploy via installer VPS oleh Rams; tes live
+    dengan Hermes masih menunggu.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

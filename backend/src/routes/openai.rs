@@ -8,6 +8,11 @@
 // - Auth HANYA API key. JWT login TIDAK berlaku di sini, dan API key
 //   TIDAK berlaku di /api/* — sengaja dipisah.
 // - Limit token tetap mengikuti role PEMILIK key.
+// - Tool calling (8 Des 2026, emulasi — services/tool_emulation.rs):
+//   upstream text-only, jadi `tools` diterjemahkan jadi instruksi
+//   prompt + balasan JSON model di-parse kembali jadi `tool_calls`
+//   OpenAI-compatible. Backend TIDAK mengeksekusi tool apa pun;
+//   eksekusi tetap di client agen.
 
 use std::sync::Arc;
 
@@ -26,6 +31,7 @@ use super::AppState;
 use crate::auth;
 use crate::error::{AppError, AppResult};
 use crate::models;
+use crate::services::tool_emulation;
 use crate::services::{limits, upstream};
 use crate::tokens;
 
@@ -77,10 +83,53 @@ pub async fn get_model(
 // POST /v1/chat/completions
 // ---------------------------------------------------------------------------
 
+/// Satu tool call yang masuk dari client (di pesan assistant).
+/// `arguments` diterima sebagai Value (string JSON maupun objek)
+/// lalu di-stringify saat diterjemahkan ke history upstream.
+#[derive(Debug, Deserialize)]
+pub struct IncomingToolCall {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub function: IncomingToolCallFunction,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IncomingToolCallFunction {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ChatCompletionMessage {
     pub role: String,
-    pub content: String,
+    /// None = tidak ada teks (boleh untuk assistant yang berisi
+    /// tool_calls; system/user/tool wajib berisi teks).
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Hanya di pesan assistant (request lanjutan sesudah tool call).
+    #[serde(default)]
+    pub tool_calls: Option<Vec<IncomingToolCall>>,
+    /// Hanya di pesan role "tool" (hasil eksekusi dari client).
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+}
+
+/// Satu definisi tool gaya OpenAI.
+#[derive(Debug, Deserialize)]
+pub struct ToolDefRequest {
+    #[serde(rename = "type", default)]
+    pub tool_type: Option<String>,
+    pub function: ToolFunctionRequest,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToolFunctionRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub parameters: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +147,14 @@ pub struct ChatCompletionRequest {
     #[serde(default)]
     #[allow(dead_code)]
     pub max_tokens: Option<i64>,
+    /// Definisi tool (emulasi, lihat tool_emulation.rs). Kosong /
+    /// tidak ada = mode chat biasa seperti sebelumnya.
+    #[serde(default)]
+    pub tools: Option<Vec<ToolDefRequest>>,
+    /// "auto" | "none" | "required" | {"type":"function",
+    /// "function":{"name": "..."}}. Default "auto" bila tools ada.
+    #[serde(default)]
+    pub tool_choice: Option<serde_json::Value>,
 }
 
 fn default_true() -> bool {
@@ -171,6 +228,76 @@ async fn record_v1_usage(
     }
 }
 
+/// Petakan pesan request ke bentuk penerjemah history
+/// (tool_emulation::translate_history).
+fn to_incoming(messages: &[ChatCompletionMessage]) -> Vec<tool_emulation::IncomingMessage> {
+    messages
+        .iter()
+        .map(|m| tool_emulation::IncomingMessage {
+            role: m.role.clone(),
+            content: m.content.clone(),
+            tool_calls: m
+                .tool_calls
+                .as_ref()
+                .map(|cs| {
+                    cs.iter()
+                        .map(|c| tool_emulation::IncomingCall {
+                            id: c.id.clone(),
+                            name: c.function.name.clone(),
+                            arguments_json: match &c.function.arguments {
+                                serde_json::Value::String(s) => s.clone(),
+                                v => serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()),
+                            },
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            tool_call_id: m.tool_call_id.clone(),
+        })
+        .collect()
+}
+
+/// SSE dari daftar payload JSON yang sudah jadi (jalur tools aktif):
+/// tiap payload satu `data: ...`, ditutup `data: [DONE]`.
+fn synthetic_sse(
+    chunks: Vec<serde_json::Value>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let mut events: Vec<Result<Event, std::convert::Infallible>> = chunks
+        .into_iter()
+        .map(|c| Ok(Event::default().data(c.to_string())))
+        .collect();
+    events.push(Ok(Event::default().data("[DONE]")));
+    Sse::new(futures_util::stream::iter(events))
+}
+
+/// Ambil teks jawaban dari respons chat.completion upstream
+/// (muse2api maupun native mengembalikan bentuk yang sama).
+fn extract_message_content(value: &serde_json::Value) -> String {
+    value
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Id + created respons: pakai dari upstream bila ada, kalau tidak
+/// buat baru (dipakai respons tool call sintetis).
+fn resp_id_and_created(value: &serde_json::Value) -> (String, i64) {
+    let id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("chatcmpl-{}", Uuid::new_v4()));
+    let created = value
+        .get("created")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+    (id, created)
+}
+
 pub async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -190,29 +317,103 @@ pub async fn chat_completions(
     }
 
     // 2. Validasi pesan: tidak kosong, role OpenAI saja.
+    //    Assistant boleh tanpa teks bila membawa tool_calls; pesan
+    //    role "tool" (hasil eksekusi dari client) wajib berisi teks.
     if req.messages.is_empty() {
         return Err(AppError::BadRequest(
             "messages tidak boleh kosong".to_string(),
         ));
     }
     for m in &req.messages {
-        if m.role != "system" && m.role != "user" && m.role != "assistant" {
+        if m.role != "system"
+            && m.role != "user"
+            && m.role != "assistant"
+            && m.role != "tool"
+        {
             return Err(AppError::BadRequest(format!(
                 "role {} tidak dikenal",
                 m.role
             )));
         }
-        if m.content.trim().is_empty() {
-            return Err(AppError::BadRequest(
-                "content pesan tidak boleh kosong".to_string(),
-            ));
+        let text = m.content.as_deref().unwrap_or("").trim();
+        let has_calls = m.tool_calls.as_ref().is_some_and(|c| !c.is_empty());
+        match m.role.as_str() {
+            "assistant" => {
+                if text.is_empty() && !has_calls {
+                    return Err(AppError::BadRequest(
+                        "content pesan assistant tidak boleh kosong tanpa tool_calls".to_string(),
+                    ));
+                }
+            }
+            _ => {
+                if text.is_empty() {
+                    return Err(AppError::BadRequest(
+                        "content pesan tidak boleh kosong".to_string(),
+                    ));
+                }
+            }
         }
     }
 
+    // 2b. Validasi tools + tool_choice (emulasi, tool_emulation.rs).
+    //     tools kosong/tidak ada = mode chat biasa seperti sebelumnya.
+    let tool_defs: Vec<tool_emulation::ToolDef> = req
+        .tools
+        .as_ref()
+        .map(|ts| {
+            ts.iter()
+                .map(|t| tool_emulation::ToolDef {
+                    name: t.function.name.clone(),
+                    description: t.function.description.clone(),
+                    parameters: t.function.parameters.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(ts) = &req.tools {
+        for t in ts {
+            if let Some(ty) = &t.tool_type {
+                if ty != "function" {
+                    return Err(AppError::BadRequest(format!(
+                        "type tool '{ty}' tidak didukung (hanya \"function\")"
+                    )));
+                }
+            }
+        }
+    }
+    if let Err(e) = tool_emulation::validate_tools(&tool_defs) {
+        return Err(AppError::BadRequest(e));
+    }
+    let tool_choice = match &req.tool_choice {
+        Some(v) => tool_emulation::parse_tool_choice(v, &tool_defs)
+            .map_err(AppError::BadRequest)?,
+        None => tool_emulation::ToolChoice::Auto,
+    };
+    // tools dideklarasi tapi tool_choice "none" = abaikan tools.
+    let tools_active = !tool_defs.is_empty()
+        && !matches!(tool_choice, tool_emulation::ToolChoice::None);
+    if tool_defs.is_empty()
+        && matches!(
+            tool_choice,
+            tool_emulation::ToolChoice::Required
+                | tool_emulation::ToolChoice::Function(_)
+        )
+    {
+        return Err(AppError::BadRequest(
+            "tool_choice meminta tool tapi tidak ada tools yang dideklarasi".to_string(),
+        ));
+    }
+
     // 3. Batas panjang pesan mengikuti paket pemilik key.
+    //    Hasil tool (role "tool") tidak dihitung — itu data dari loop
+    //    agen, bukan input user (kuota token tetap menghitungnya).
     if let Some(max) = caller.limits.max_message_chars {
         for m in &req.messages {
-            if m.content.chars().count() as i32 > max {
+            if m.role == "tool" {
+                continue;
+            }
+            let len = m.content.as_deref().unwrap_or("").chars().count() as i32;
+            if len > max {
                 return Err(AppError::BadRequest(format!(
                     "pesan terlalu panjang (max {max} karakter untuk paket ini)"
                 )));
@@ -221,14 +422,18 @@ pub async fn chat_completions(
     }
 
     // 4. Estimasi token prompt + cek kuota mingguan pemilik key.
-    let upstream_messages: Vec<upstream::UpstreamMessage> = req
-        .messages
-        .iter()
-        .map(|m| upstream::UpstreamMessage {
-            role: m.role.clone(),
-            content: m.content.clone(),
-        })
-        .collect();
+    //    History diterjemahkan ke teks upstream (pesan tool /
+    //    assistant tool_calls jadi baris deskriptor), lalu blok
+    //    instruksi tool disuntik sebagai pesan system TERAKHIR —
+    //    estimasi ikut menghitung blok itu.
+    let mut upstream_messages: Vec<upstream::UpstreamMessage> =
+        tool_emulation::translate_history(&to_incoming(&req.messages));
+    if tools_active {
+        upstream_messages.push(upstream::UpstreamMessage {
+            role: "system".to_string(),
+            content: tool_emulation::render_tool_instruction(&tool_defs, &tool_choice),
+        });
+    }
     let prompt_estimate: i64 = upstream_messages
         .iter()
         .map(|m| tokens::estimate_tokens(&m.content))
@@ -252,6 +457,82 @@ pub async fn chat_completions(
         attempt_id: Uuid::new_v4(),
         guest_device_id: None,
     };
+    // 5. Jalur tools aktif (emulasi): panggil upstream SEKALI tanpa
+    //    streaming — parse tool call butuh teks lengkap. stream=true
+    //    tetap dibalas SSE, tapi chunk-nya dirakit dari teks lengkap
+    //    (bukan token demi token). Parse/validasi gagal -> balasan
+    //    teks biasa (jangan gagalkan request).
+    if tools_active {
+        let value = state
+            .upstream
+            .chat_completions_once(&model.upstream_model, &upstream_messages, &ctx)
+            .await
+            .map_err(|e| e.to_app_error())?;
+        let content = extract_message_content(&value);
+        let completion_estimate = tokens::estimate_tokens(&content);
+        let (resp_id, created) = resp_id_and_created(&value);
+        let usage = json!({
+            "prompt_tokens": prompt_estimate,
+            "completion_tokens": completion_estimate,
+            "total_tokens": prompt_estimate + completion_estimate,
+            "note": "Token adalah estimasi AiSenpai, bukan hitungan resmi upstream."
+        });
+        match tool_emulation::parse_tool_calls(&content, &tool_defs) {
+            Some(parsed) => {
+                let leftover = if parsed.leftover_text.is_empty() {
+                    None
+                } else {
+                    Some(parsed.leftover_text.clone())
+                };
+                record_v1_usage(
+                    &state.pool,
+                    caller.user.id,
+                    caller.key_id,
+                    prompt_estimate + completion_estimate,
+                )
+                .await;
+                if req.stream {
+                    let [d, f] = tool_emulation::build_tool_chunks(
+                        &resp_id,
+                        created,
+                        &req.model,
+                        &parsed.calls,
+                        leftover,
+                    );
+                    return Ok(synthetic_sse(vec![d, f]).into_response());
+                }
+                let out = tool_emulation::build_tool_completion(
+                    &resp_id,
+                    created,
+                    &req.model,
+                    &parsed.calls,
+                    leftover,
+                    usage,
+                );
+                return Ok(Json(out).into_response());
+            }
+            None => {
+                record_v1_usage(
+                    &state.pool,
+                    caller.user.id,
+                    caller.key_id,
+                    prompt_estimate + completion_estimate,
+                )
+                .await;
+                if req.stream {
+                    let [d, f] = tool_emulation::build_text_chunks(
+                        &resp_id, created, &req.model, &content,
+                    );
+                    return Ok(synthetic_sse(vec![d, f]).into_response());
+                }
+                let mut out = value.clone();
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("usage".to_string(), usage);
+                }
+                return Ok(Json(out).into_response());
+            }
+        }
+    }
     if req.stream {
         let stream = state
             .upstream
@@ -313,14 +594,7 @@ pub async fn chat_completions(
             .chat_completions_once(&model.upstream_model, &upstream_messages, &ctx)
             .await
             .map_err(|e| e.to_app_error())?;
-        let content = value
-            .get("choices")
-            .and_then(|c| c.get(0))
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("")
-            .to_string();
+        let content = extract_message_content(&value);
         let completion_estimate = tokens::estimate_tokens(&content);
         record_v1_usage(
             &state.pool,

@@ -89,7 +89,7 @@
 		<li>Salin key-nya <b>segera</b> — key lengkap (<code>sk-aisenpai-</code> + 32 karakter) hanya
 			ditampilkan sekali. Di server hanya tersimpan prefix + hash-nya.</li>
 		<li>Key yang sudah dicabut (<i>revoke</i>) tidak bisa dipakai lagi. Satu key = satu pemilik;
-			limit token mengikuti paket pemilik key (lihat §7).</li>
+			limit token mengikuti paket pemilik key (lihat §8).</li>
 	</ol>
 	<p class="muted small">
 		Jangan taruh key di repo publik, screenshot, atau chat. Key bukan JWT login — key TIDAK berlaku
@@ -124,7 +124,9 @@
 		<thead><tr><th>Field</th><th>Wajib</th><th>Keterangan</th></tr></thead>
 		<tbody>
 			<tr><td><code>model</code></td><td>Ya</td><td><code>muse-spark</code> (hanya yang <code>status: available</code>).</td></tr>
-			<tr><td><code>messages</code></td><td>Ya</td><td>Array <code>{"{role, content}"}</code>; role <code>system</code> / <code>user</code> / <code>assistant</code>. Tidak boleh kosong.</td></tr>
+			<tr><td><code>messages</code></td><td>Ya</td><td>Array <code>{"{role, content}"}</code>; role <code>system</code> / <code>user</code> / <code>assistant</code> / <code>tool</code> (hasil tool, lihat §7). Tidak boleh kosong.</td></tr>
+			<tr><td><code>tools</code></td><td>Tidak</td><td>Array tool gaya OpenAI (<code>{"{type: 'function', function: {name, description, parameters}}"}</code>, maks 32). Bila ada, model bisa membalas <code>tool_calls</code> — lihat §7.</td></tr>
+			<tr><td><code>tool_choice</code></td><td>Tidak</td><td><code>"auto"</code> (default) / <code>"none"</code> / <code>"required"</code> / <code>{"{type: 'function', function: {name}}"}</code>.</td></tr>
 			<tr><td><code>stream</code></td><td>Tidak</td><td>Default <code>true</code> (SSE). Kirim <code>false</code> untuk balasan JSON biasa.</td></tr>
 			<tr><td><code>temperature</code>, <code>max_tokens</code></td><td>Tidak</td><td>Diterima supaya client OpenAI tidak error, tapi <b>tidak diteruskan</b> ke upstream.</td></tr>
 		</tbody>
@@ -199,15 +201,73 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 		<code>/connect</code> di OpenCode dengan provider ID <code>aisenpai</code>).
 	</p>
 	<div class="warn">
-		<b>Batasan — baca dulu:</b> AiSenpai <b>tidak mendukung tool/function calling</b>
-		(<code>tools</code> / <code>tool_choice</code>). Request yang mengirim <code>tools</code> tetap
-		diterima, tapi tools diabaikan dan model hanya membalas teks. Jadi di OpenCode AiSenpai bisa
-		dipakai untuk <b>chat &amp; tanya-jawab seputar kode</b>, tapi <b>tidak bisa mode agen</b> (baca/edit
-		file, jalanin terminal) — itu butuh function calling, dan upstream AiSenpai (UI web muse.ai)
-		tidak punya jalur itu.
+		<b>Tool calling — sudah bisa (emulasi):</b> AiSenpai sekarang mendukung
+		<code>tools</code> / <code>tool_choice</code> lewat emulasi (lihat §7) — jadi OpenCode/Hermes
+		bisa mode agen, dengan catatan jujur di §7. Yang belum berubah: generate gambar/video hanya
+		ada di web chat, tidak lewat <code>/v1/*</code>.
 	</div>
 
-	<h2>7. Batasan &amp; kuota</h2>
+	<h2>7. Tool calling (emulasi)</h2>
+	<p>
+		Upstream AiSenpai (UI web muse.ai) tidak punya <code>tool_calls</code> native — jadi backend
+		menerjemahkan: <code>tools</code> yang lo kirim disuntik jadi instruksi ke model, dan bila
+		model membalas JSON <code>tool_calls</code>, backend mengembalikannya dalam format OpenAI.
+		Eksekusi tool tetap di agen lo (Hermes/Cline/OpenCode), <b>bukan</b> di server AiSenpai.
+	</p>
+	<p>Contoh gaya Hermes — agen minta baca file, model memanggil tool:</p>
+	<pre><code>{`curl https://router.app-premium.my.id/v1/chat/completions \\
+  -H "Authorization: Bearer sk-aisenpai-ISI_KEY_ANDA" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "muse-spark",
+    "messages": [{"role": "user", "content": "Apa isi README.md?"}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Baca isi sebuah file",
+        "parameters": {
+          "type": "object",
+          "properties": {"path": {"type": "string"}},
+          "required": ["path"]
+        }
+      }
+    }],
+    "tool_choice": "auto",
+    "stream": false
+  }'`}</code></pre>
+	<p>Balasan model (bila memanggil tool):</p>
+	<pre><code>{`{
+  "choices": [{
+    "message": {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [{
+        "id": "call_...",
+        "type": "function",
+        "function": {
+          "name": "read_file",
+          "arguments": "{\\"path\\": \\"README.md\\"}"
+        }
+      }]
+    },
+    "finish_reason": "tool_calls"
+  }]
+}`}</code></pre>
+	<p>
+		Agen mengeksekusi tool itu di perangkatnya sendiri, lalu mengirim hasilnya sebagai pesan
+		<code>role: "tool"</code> di request berikut — dan loop berlanjut sampai model memberi
+		jawaban akhir:
+	</p>
+	<pre><code>{`{"role": "tool", "tool_call_id": "call_...", "content": "# Judul proyek..."}`}</code></pre>
+	<p class="muted small">
+		Batasan jujur — <b>bukan native</b>: model kadang gagal mengikuti format JSON (jatuh ke
+		balasan teks biasa, <code>finish_reason: "stop"</code>); token membengkak karena tiap
+		langkah agen mengirim ulang seluruh riwayat + hasil tool; streaming + tools = jawaban
+		dirakit dulu baru dikirim sekaligus, bukan token demi token. Maks 32 tools per request.
+	</p>
+
+	<h2>8. Batasan &amp; kuota</h2>
 	<ul>
 		<li><b>Stateless:</b> tiap request harus membawa konteks sendiri di <code>messages</code>.
 			Riwayat chat web (<code>/api/chat</code>) tidak terbaca dari <code>/v1/*</code>.</li>
@@ -220,12 +280,12 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 		<li><b>Pakai streaming</b> untuk jawaban panjang — jawaban dikirim bertahap via SSE.</li>
 	</ul>
 
-	<h2>8. Error</h2>
+	<h2>9. Error</h2>
 	<p>Semua error berbentuk <code>{"{"}"error": {"{"}"code", "message"{"}"}{"}"}</code>:</p>
 	<table class="params">
 		<thead><tr><th>HTTP</th><th>Code</th><th>Arti</th></tr></thead>
 		<tbody>
-			<tr><td>400</td><td><code>invalid_input</code></td><td>Model tidak ditemukan / belum tersedia, <code>messages</code> kosong, role tak dikenal, pesan terlalu panjang.</td></tr>
+			<tr><td>400</td><td><code>invalid_input</code></td><td>Model tidak ditemukan / belum tersedia, <code>messages</code> kosong, role tak dikenal, pesan terlalu panjang, <code>tools</code> / <code>tool_choice</code> tidak valid (lebih dari 32 tools, nama duplikat, tool tak dikenal).</td></tr>
 			<tr><td>401</td><td><code>unauthorized</code></td><td>Key hilang, salah format, dicabut, atau akun diblokir.</td></tr>
 			<tr><td>404</td><td><code>not_found</code></td><td>Model tidak ada (<code>GET /v1/models/{"{id}"}</code>).</td></tr>
 			<tr><td>429</td><td><code>quota_exceeded</code></td><td>Kuota token mingguan pemilik key habis.</td></tr>

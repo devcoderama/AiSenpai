@@ -322,9 +322,25 @@ ditampilkan dengan status itu (client tidak boleh mengirimnya).
 > `aisenpai2api.app-premium.my.id` TIDAK melayani `/v1` (nginx 403
 > `api_key_host_moved` + arah ke router); host router HANYA melayani `/v1` +
 > `/healthz`.** Halaman docs publik: `https://app-premium.my.id/docs/api`.
-> **Batasan: TANPA tool/function calling** — request berisi `tools` diterima
-> tapi tools diabaikan, model hanya membalas teks (OpenCode = chat saja,
-> bukan agen coding).
+> **Tool/function calling — EMULASI (8 Des 2026, perintah Rams: "token
+> boros gapapa"):** upstream (UI web muse.ai) TIDAK punya `tool_calls`
+> native, jadi backend jadi PENERJEMAH (`backend/src/services/
+> tool_emulation.rs`, HANYA `/v1`): request berisi `tools` +
+> `tool_choice` ("auto"|"none"|"required"|{function:{name}}) disuntik
+> jadi instruksi prompt ke upstream; bila model membalas JSON
+> `{"tool_calls":[...]}` yang lolos validasi (nama terdaftar, arguments
+> objek, field `required` terpenuhi), respons dikembalikan OpenAI-
+> compatible (`message.tool_calls`, `finish_reason: "tool_calls"`);
+> bila tidak, balasan teks biasa (`finish_reason: "stop"`).
+> Eksekusi tool TETAP di client agen (Hermes/Cline/OpenCode) — backend
+> TIDAK PERNAH mengeksekusi tool. Request lanjutan membawa hasil tool
+> sebagai pesan role `"tool"` (diterjemahkan jadi teks
+> `[Hasil tool "<nama>": ...]` untuk upstream). Maks 32 tools.
+> Batasan jujur: BUKAN native — model kadang gagal mengikuti format
+> JSON (jatuh ke teks biasa); token membengkak karena tiap langkah agen
+> mengirim ulang SELURUH history + hasil tool; streaming + tools =
+> jawaban dirakit dulu baru dikirim sekaligus (bukan token demi token).
+> `/api/chat` (web) TIDAK berubah — tanpa tools.
 
 ### `POST /v1/chat/completions`
 Request persis OpenAI:
@@ -334,6 +350,23 @@ Request persis OpenAI:
 Response persis OpenAI (`chat.completion`, `model:"muse-spark"`,
 `choices[0].message.content`, `usage` berisi **estimasi** kami —
 tulis di docs bahwa ini estimasi). Streaming: SSE seperti OpenAI.
+
+### Tool calling (emulasi) — `POST /v1/chat/completions`
+Request boleh membawa `tools` (maks 32, bentuk OpenAI:
+`[{"type":"function","function":{"name","description","parameters"}}]`)
+dan `tool_choice` (`"auto"` default | `"none"` | `"required"` |
+`{"type":"function","function":{"name":"..."}}`). Role `"tool"`
+diterima di `messages` (hasil eksekusi dari client, wajib
+`tool_call_id`); pesan assistant boleh membawa `tool_calls` tanpa
+`content`. Bila model memanggil tool, respons membawa
+`choices[0].message.tool_calls` (`[{id:"call_...",type:"function",
+function:{name,arguments}}]`, arguments string JSON) dan
+`finish_reason: "tool_calls"`; client mengeksekusi tool-nya sendiri
+lalu mengirim hasilnya sebagai pesan `{"role":"tool",
+"tool_call_id":"call_...","content":"..."}` di request berikut.
+Estimasi token prompt ikut menghitung blok instruksi tool yang
+disuntik. Tanpa `tools` (atau `tool_choice: "none"`) perilaku sama
+seperti chat biasa — tidak ada yang berubah.
 
 ### `GET /v1/models`
 Sama seperti §3 (format OpenAI: `{"object":"list","data":[...]}`).
