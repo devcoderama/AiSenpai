@@ -242,7 +242,12 @@ chown -R aisenpai:aisenpai "$APP_DIR"
 # --- 6. Skema database (idempoten — aman diulang) ------------------------
 say "Menerapkan skema database…"
 set -a; . "$ENV_FILE"; set +a
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SRC_DIR/backend/schema.sql"
+# Log installer hanya menampilkan yang berubah (8 Des 2026, permintaan Rams):
+# psql -q saja TIDAK membungkam NOTICE server ("already exists, skipping"
+# membanjiri log ~40 baris tiap jalan). SET client_min_messages TO WARNING
+# membuat server hanya mengirim WARNING ke atas — error tetap tampil dan
+# ON_ERROR_STOP tetap menggagalkan jalan bila ada SQL yang gagal.
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "SET client_min_messages TO WARNING" -f "$SRC_DIR/backend/schema.sql"
 say "Skema OK (17 tabel + seed muse-spark & paket VIP)."
 # --- 6b. Migrasi berurutan (idempoten — aman diulang) ----------------------
 # schema.sql di atas HANYA membuat tabel yang belum ada (CREATE TABLE IF
@@ -256,7 +261,7 @@ say "Skema OK (17 tabel + seed muse-spark & paket VIP)."
 # dan mencakup 0001 juga; urutan nama file = urutan kronologis.
 for mig in "$SRC_DIR"/backend/migrations/*.sql; do
   say "Menerapkan migrasi $(basename "$mig")…"
-  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$mig"
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "SET client_min_messages TO WARNING" -f "$mig"
 done
 say "Migrasi OK."
 

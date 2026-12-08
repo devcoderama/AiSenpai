@@ -761,6 +761,24 @@ Modul 10 Fase 2 (client native).
     403 HTML dilaporkan dengan status 403, 200 JSON tetap dibaca,
     3 kasus pilih email). Yang BELUM: bukti live — login GitHub
     dengan akun Rams sesudah deploy.
+22. ✅ Log installer dipersingkat — psql NOTICE dibungkam (8 Des
+    ~08:53 WIB, lokal saja, BELUM di-push/deploy; permintaan Rams:
+    "tampilin nya di log yang di update aja biar gak kepanjangan"):
+    `psql -q` ternyata TIDAK membungkam NOTICE server — jalan
+    installer 8 Des 08:53 WIB tetap menampilkan ~40 baris "already
+    exists, skipping". Perbaikan: kedua pemanggilan psql di
+    `deploy/install-vps.sh` (skema + loop migrasi) kini memakai
+    `-c "SET client_min_messages TO WARNING"` sehingga hanya WARNING
+    ke atas yang tampil; error tetap tampil dan `ON_ERROR_STOP=1`
+    tetap menggagalkan jalan. Verifikasi lokal (PostgreSQL 16
+    sementara): schema di DB yang sudah ada 40 baris NOTICE -> 0
+    baris; SQL salah tetap error + exit non-zero; migrasi 0003 dari
+    0 kolom -> 2 kolom, tanpa output, idempotent 2x. Baris `say`
+    (ringkasan update) tetap tampil. Catatan deploy: jalan installer
+    8 Des 08:53 WIB masih memakai inode lama (e323c32: ada
+    COOKIE_DOMAIN, belum ada loop 6b) — kolom 0003 BELUM masuk
+    produksi; jalan berikutnya (inode 377dda7, ada loop 6b) akan
+    menerapkannya, dan log pendek baru terasa di jalan sesudahnya.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

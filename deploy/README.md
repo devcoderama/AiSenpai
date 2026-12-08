@@ -64,6 +64,10 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
    `upstream_cookies.expiry_warned_at` + `last_rotation_names`) hanya
    masuk lewat migrasi — sebelum langkah ini ada (8 Des 2026), kolom
    0003 tidak sampai ke DB produksi dan harus dijalankan manual.
+   Log installer sengaja dipersingkat: psql dijalankan dengan
+   `client_min_messages=WARNING` sehingga baris NOTICE "already exists,
+   skipping" tidak membanjiri log (8 Des 2026, permintaan Rams); error
+   tetap tampil dan menggagalkan jalan via `ON_ERROR_STOP=1`.
 6. Pasang + jalankan unit systemd `aisenpai-api`.
 7. Backup harian `pg_dump` ke `/opt/aisenpai/backups` (simpan 7 hari).
 8. Vhost nginx `aisenpai2api.app-premium.my.id` + sertifikat Let's Encrypt
