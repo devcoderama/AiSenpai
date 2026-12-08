@@ -20,8 +20,11 @@
 //   3a. verifikasi thread kosong (P2): chat baru yang halamannya
 //      berisi bubble -> navigasi ulang ke /thread/new, tunggu kosong
 //      ~10 dtk, bila tetap berisi -> PageNotReady (jangan kirim).
+//      Q4: dialog overlay ditutup dulu (port muse2api reset_thread).
 //   3b. resolusi thread (D14/P3): id pra-kirim yang bukan lanjutan
 //      thread tersimpan TIDAK dikunci ke conversation.
+//      Q2: jeda tenang 1200 ms sesudah ini — greeting yang render
+//      telat memicu reset P2 sekali lagi sebelum prompt diisi.
 //   4. fokus + klik nyata di composer, isi prompt lewat React setter
 //      (cara muse2api), fallback Input.insertText (D7)
 //   5. klik Send via resolver muse2api (tunggu siap s.d. 3 dtk),
@@ -36,7 +39,19 @@
 //      tanpa bubble non-kosong baru = teks BASI — diabaikan (bukan
 //      token pertama, bukan delta, bukan Done); 40 dtk tanpa teks baru
 //      -> Timeout.
+//      Q1: base dipotret GANDA sampai tenang (2 snapshot sama) —
+//      greeting di jendela P2->kirim menjadi base (basi), bukan jawaban.
+//      Q3: teks onboarding/greeting (<=300 karakter, pola nama
+//      panggilan) TIDAK PERNAH menjadi token pertama/delta/Done.
+//      Q4: bukti server — prompt harus muncul sebagai bubble user
+//      dalam 8 dtk sesudah kirim, kalau tidak -> Timeout.
+//      Q6: bila hanya onboarding yang muncul dalam budget token
+//      pertama -> outcome Onboarding (bukan Timeout biasa).
 //   7. deteksi error dari teks/DOM: kuota (regex §1.4), stuck/timeout
+//   Q5: tiap langkah penentu dicatat ke log (thread yang didarati,
+//      hasil P2/Q2, dialog, sidik base_text, metode kirim, token
+//      pertama, onboarding, alasan Done/Timeout) — diagnosis dari
+//      journalctl tanpa tebak-tebakan.
 //
 // KEAMANAN: nilai cookie TIDAK PERNAH ditulis ke log — yang dicatat
 // hanya nama cookie yang diinjeksikan, status HTTP, dan potongan pesan
@@ -143,6 +158,18 @@ pub fn classify_page_body(body_lower: &str) -> PageLoadClass {
     PageLoadClass::Timeout
 }
 
+/// Sidik teks untuk log (Q5): panjang + hash 32-bit — TIDAK PERNAH
+/// teks utuh (isi bubble bisa memuat prompt user) dan TIDAK PERNAH
+/// nilai cookie. Cukup untuk membedakan "bubble yang sama" di log
+/// (mis. apakah Done mengembalikan teks base/greeting atau jawaban
+/// segar) tanpa menulis isi chat ke journalctl.
+pub fn text_sig(text: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    format!("len={} hash={:08x}", text.chars().count(), h.finish() & 0xffff_ffff)
+}
+
 /// Guard base_text (P1 — port muse2api `base_text`, engine.py:1630):
 /// apakah teks poll ini adalah teks BASI, yaitu sama dengan potret
 /// teks bubble terakhir SEBELUM kirim, tanpa ada bubble non-kosong
@@ -163,6 +190,79 @@ pub fn is_stale_text(text: &str, base_text: &str, cnt: usize, base_cnt: usize) -
 /// bukan Done berisi teks basi).
 pub fn first_token_expired(has_token: bool, elapsed: Duration, deadline: Duration) -> bool {
     !has_token && elapsed > deadline
+}
+
+/// Pola teks greeting/onboarding akun upstream (Q3 — gejala bf7c859c:
+/// "Kamu mau memanggilku apa? Kamu bisa mengubahnya kapan saja.
+/// Scout Astro Muse"). Teks ini BUKAN jawaban atas prompt — ia adalah
+/// pertanyaan nama panggilan dari akun yang onboarding-nya belum
+/// selesai, atau greeting yang ke-render telat di thread baru.
+/// Hanya cocok bila teks PENDEK (<= 300 karakter): jawaban asli yang
+/// kebetulan diawali sapaan akan cepat melampaui batas itu dan tidak
+/// ikut terfilter. Marker dipilih yang SPESIFIK (pertanyaan nama +
+/// "bisa diubah kapan saja") — bukan "panggil aku"/"nama panggilan"
+/// yang bisa muncul di jawaban asli ("Panggil aku Muse").
+const ONBOARDING_MARKERS: &[&str] = &[
+    "mau memanggilku apa",
+    "kamu bisa mengubahnya kapan saja",
+    "what should i call you",
+    "what do you want to call me",
+    "you can change it anytime",
+    "我应该怎么称呼你",
+    // Konfirmasi nama dari akun yang onboarding-nya belum selesai
+    // (bukti Rams 20:07 WIB, chat 4a4c6325 pasca-wipe DB: "Siap, king.
+    // Mulai sekarang aku panggil kamu king." — bubble BENERAN thread
+    // onboarding, bukan jawaban fotosintesis; DB sudah 0, jadi ini
+    // definitif dari halaman live). Sengaja frasa lengkap "mulai
+    // sekarang aku panggil" — bukan "aku panggil kamu" saja, yang
+    // bisa muncul di jawaban cerita/roleplay yang sah.
+    "mulai sekarang aku panggil",
+    "sekarang aku panggil kamu",
+];
+
+/// Marker layar onboarding STATIS (bukti Rams 19:56 WIB — teks halaman
+/// onboarding "Hubungkan aplikasi Anda ... Mau mulai dengan menghubungkan
+/// Gmail?..." dibaca poller sebagai balasan, 3x identik, padahal prompt
+/// + balasan itu TIDAK ADA di riwayat akun upstream): frasa ini spesifik
+/// halaman onboarding — cocok di panjang berapa pun, karena teks layar
+/// onboarding bisa panjang (seluruh layar digabung jadi satu bubble)
+/// dan jawaban asli hampir tidak pernah mengandung frasa tanya ini.
+/// Sengaja TIDAK dimasukkan: "kelola kotak masuk" / "hubungkan gmail"
+/// saja — terlalu generik, bisa muncul di jawaban how-to Gmail yang sah.
+/// Risiko sisa: jawaban how-to "cara menghubungkan aplikasi" yang
+/// mengandung frasa di atas ikut terfilter (kecil — frasa tanya ini
+/// bukan cara model biasa menjelaskan langkah).
+const ONBOARDING_MARKERS_ANY_LEN: &[&str] = &[
+    "hubungkan aplikasi anda",
+    "mau mulai dengan menghubungkan",
+    "connect your apps",
+    "start by connecting",
+];
+
+/// Apakah teks ini adalah greeting/onboarding (Q3)? Lihat
+/// ONBOARDING_MARKERS + ONBOARDING_MARKERS_ANY_LEN — teks panjang
+/// tidak pernah dihitung onboarding walau mengandung frasanya (jawaban
+/// asli yang panjang), KECUALI bila mengandung marker layar onboarding
+/// statis (teks halaman onboarding memang bisa panjang).
+pub fn is_onboarding_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    // Layar onboarding statis: cocok di panjang berapa pun (Q3).
+    if ONBOARDING_MARKERS_ANY_LEN
+        .iter()
+        .any(|m| lower.contains(m))
+    {
+        return true;
+    }
+    if text.chars().count() > 300 {
+        return false;
+    }
+    ONBOARDING_MARKERS.iter().any(|m| {
+        if m.chars().all(|c| c.is_ascii()) {
+            lower.contains(m)
+        } else {
+            text.contains(m)
+        }
+    })
 }
 
 /// Done-gate (P1 + D5): selesai hanya bila ada token pertama ATAU
@@ -275,6 +375,13 @@ pub enum BrowserOutcome {
     /// Token pertama tidak datang dalam batas waktu, atau chat melewati
     /// timeout absolut.
     Timeout,
+    /// Hanya teks onboarding/greeting yang muncul dalam budget token
+    /// pertama (Q6): akun upstream belum menyelesaikan onboarding
+    /// "mau memanggilku apa", jadi pesan pertama dijawab pertanyaan
+    /// nama — BUKAN jawaban atas prompt. Bukan Timeout biasa: client
+    /// memetakannya ke error yang menyebut penyebabnya + boleh coba
+    /// cookie berikutnya (akun lain mungkin tidak onboarding).
+    Onboarding,
 }
 
 #[derive(Debug)]
@@ -447,7 +554,9 @@ const POLL_JS: &str = r#"() => {
   var composer = !!document.querySelector('textarea');
   var composerLen = (document.querySelector('textarea')||{value:''}).value.length;
   var tail = document.body ? (document.body.innerText||'').slice(-1200) : '';
-  return { text: txt, cnt: nonEmpty.length, total: bs.length, stop_visible: stop, has_composer: composer, images: images, composer_len: composerLen, tail: tail };
+  var ubs=[].slice.call(scope.querySelectorAll('div[class*="chat-user-bubble"]'));
+  var userLast=ubs.length?((ubs[ubs.length-1].innerText||'').trim().slice(0,400)):'';
+  return { text: txt, cnt: nonEmpty.length, total: bs.length, stop_visible: stop, has_composer: composer, images: images, composer_len: composerLen, tail: tail, user_cnt: ubs.length, user_last: userLast };
 }"#;
 
 /// JS isi prompt lewat React setter (cara muse2api — input React tidak
@@ -628,6 +737,15 @@ struct PollState {
     /// 1200 karakter terakhir body (D7: deteksi stuck).
     #[serde(default)]
     tail: String,
+    /// Jumlah bubble USER di thread (Q4: bukti server — prompt yang
+    /// terkirim HARUS muncul sebagai bubble user; mock/lama tanpa
+    /// field ini tetap bisa diparse berkat default 0).
+    #[serde(default)]
+    user_cnt: usize,
+    /// Teks bubble user terakhir, dipotong 400 karakter (Q4/Q5: log
+    /// bukti kirim — bukan untuk pencocokan isi).
+    #[serde(default)]
+    user_last: String,
 }
 
 /// Hasil fetch satu gambar di dalam halaman (D14).
@@ -926,6 +1044,153 @@ async fn poll_once(page: &Page) -> Result<PollState, UpstreamError> {
     }
 }
 
+/// Hasil PageNotReady (transien): prompt tidak dikirim, sesi TIDAK
+/// divonis mati — dipakai langkah P2/Q2 bila /thread/new tetap berisi
+/// bubble sesudah navigasi ulang.
+fn page_not_ready_result() -> BrowserChatResult {
+    BrowserChatResult {
+        full_text: String::new(),
+        first_token_ms: None,
+        outcome: BrowserOutcome::PageNotReady,
+        thread_id: None,
+        images: Vec::new(),
+    }
+}
+
+/// Pastikan halaman thread baru kosong (P2 — muse2api `reset_thread`,
+/// engine.py:772-815). Dipakai langkah 3a dan jeda tenang Q2.
+/// Ok(true) = halaman kosong, lanjut. Ok(false) = tetap berisi bubble
+/// sesudah satu navigasi ulang -> pemanggil mengembalikan PageNotReady.
+/// Err(()) = navigasi/hidrasi gagal -> pemanggil mengembalikan
+/// finish_page_load_failure. Poll gagal dibaca = fail-open (total 0):
+/// guard base_text P1 tetap melindungi jawaban.
+async fn ensure_empty_thread(page: &Page, page_url: &str) -> Result<bool, ()> {
+    let total_now = poll_once(page).await.map(|s| s.total).unwrap_or(0);
+    if !needs_thread_reset(None, total_now) {
+        return Ok(true);
+    }
+    tracing::warn!(
+        "browser chat: halaman thread baru berisi {total_now} bubble — navigasi ulang ke /thread/new (P2)"
+    );
+    if page.goto(page_url).await.is_err() {
+        return Err(());
+    }
+    if wait_ready(page, Duration::from_secs(30)).await.is_err()
+        || !wait_ws_ready(page, Duration::from_secs(12)).await
+    {
+        return Err(());
+    }
+    let empty_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < empty_deadline {
+        match poll_once(page).await {
+            Ok(s) if s.total == 0 => {
+                tracing::info!("browser chat: /thread/new kosong sesudah navigasi ulang (P2)");
+                return Ok(true);
+            }
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    tracing::warn!(
+        "browser chat: /thread/new tetap berisi bubble sesudah navigasi ulang — PageNotReady, prompt tidak dikirim (P2)"
+    );
+    Ok(false)
+}
+
+/// Tekan Escape via CDP nyata (Q4 — muse2api `_dismiss_quota_ui`,
+/// engine.py:970-975: Escape membersihkan menu/dialog yang terbuka).
+async fn cdp_press_escape(page: &Page) -> bool {
+    for t in [DispatchKeyEventType::KeyDown, DispatchKeyEventType::KeyUp] {
+        let cmd = match DispatchKeyEventParams::builder()
+            .r#type(t)
+            .key("Escape")
+            .code("Escape")
+            .windows_virtual_key_code(27)
+            .native_virtual_key_code(27)
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        if page.execute(cmd).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Tutup dialog overlay (Q4 — port muse2api `reset_thread`,
+/// engine.py:772-815, yang menutup `[role="dialog"]` sebelum menilai
+/// halaman): cari dialog/modal yang terlihat, klik tombol tutupnya
+/// (`aria-label` mengandung "close"). Bila tidak ada tombol tutup,
+/// kirim Escape. Mengembalikan true bila ada dialog yang ditemukan.
+/// SENGAJA tidak mengklik tombol apa pun selain tutup (beda dengan
+/// muse2api yang mengklik tombol pertama dialog): tombol utama dialog
+/// onboarding bisa MENYELESAIKAN onboarding (mis. "Lanjutkan" dengan
+/// nama default) — itu keputusan user, bukan kita. Fail-open: dialog
+/// yang tidak bisa ditutup hanya dicatat — guard onboarding Q3 tetap
+/// menjadi penahan terakhir.
+async fn dismiss_dialogs(page: &Page) -> bool {
+    const DIALOG_JS: &str = r#"(function(){
+  var d = document.querySelector('[role="dialog"],[aria-modal="true"]');
+  if (!d || !d.getClientRects().length || getComputedStyle(d).visibility === 'hidden') return 'none';
+  var b = d.querySelector('button[aria-label*="close" i], button[aria-label*="Close" i]');
+  if (b) { b.click(); return 'clicked'; }
+  return 'present';
+})()"#;
+    let mut found = false;
+    for _ in 0..2 {
+        let state = page
+            .evaluate(DIALOG_JS)
+            .await
+            .map(|r| r.into_value::<String>().unwrap_or_default())
+            .unwrap_or_default();
+        match state.as_str() {
+            "none" => break,
+            "clicked" => {
+                found = true;
+                tracing::info!("browser chat: dialog ditutup via tombol close (Q4)");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            _ => {
+                found = true;
+                tracing::info!("browser chat: dialog tanpa tombol close — kirim Escape (Q4)");
+                cdp_press_escape(page).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+    }
+    found
+}
+
+/// Tangkap base state yang TENANG (Q1): poll dua kali berselang 500 ms;
+/// bila berubah (greeting telat render di antara snapshot), ulangi
+/// sampai dua snapshot berurutan sama (maks 3 percobaan, ~1,5 dtk).
+/// Base yang tenang membuat greeting yang render di jendela P2->kirim
+/// menjadi base_text (basi -> diabaikan P1), bukan jawaban.
+/// Mengembalikan (cnt, total, text, user_cnt).
+async fn capture_settled_base(page: &Page) -> (usize, usize, String, usize) {
+    const SETTLE_MS: u64 = 500;
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut prev: Option<(usize, usize, String, usize)> = None;
+    let mut last = (0usize, 0usize, String::new(), 0usize);
+    for _ in 0..MAX_ATTEMPTS {
+        let cur = match poll_once(page).await {
+            Ok(s) => (s.cnt, s.total, s.text, s.user_cnt),
+            Err(_) => (0, 0, String::new(), 0),
+        };
+        if prev.as_ref() == Some(&cur) {
+            return cur;
+        }
+        prev = Some(cur.clone());
+        last = cur;
+        tokio::time::sleep(Duration::from_millis(SETTLE_MS)).await;
+    }
+    tracing::warn!(
+        "browser chat: base snapshot tidak tenang sesudah {MAX_ATTEMPTS} percobaan — pakai snapshot terakhir (Q1)"
+    );
+    last
+}
+
 /// Satu percobaan chat penuh di browser: launch -> navigasi -> injeksi
 /// cookie -> reload -> isi prompt -> kirim -> polling delta.
 /// `tx` menerima BrowserEvent::Delta selama polling. Browser ditutup
@@ -1064,59 +1329,25 @@ async fn run_attempt(
         return Ok(finish_page_load_failure(page).await);
     }
 
+    // Q4: tutup dialog overlay yang terbuka saat load (port muse2api
+    // `reset_thread`) — SEBELUM menilai bubble: dialog onboarding bisa
+    // menutupi composer / memuat greeting.
+    dismiss_dialogs(&page).await;
+
     // 3a. Verifikasi thread kosong (P2 — muse2api `reset_thread`,
     //    engine.py:772-815): chat baru (tanpa thread tersimpan) HARUS
     //    mulai dari halaman kosong. /thread/new bisa mendarat di
     //    thread lama akun (redirect / SPA restore) — mengirim prompt
     //    ke sana berarti prompt masuk ke thread orang lain dan jawaban
-    //    yang dibaca adalah bubble basi thread itu. Bila berisi bubble:
-    //    navigasi paksa ke /thread/new + tunggu total == 0 (~10 dtk).
-    //    Bila tetap berisi bubble -> PageNotReady (transien, JANGAN
-    //    kirim, JANGAN tulis dead) — client fallback ke cookie
-    //    berikutnya. Poll gagal dibaca = fail-open (total 0): guard
-    //    base_text P1 tetap melindungi jawaban.
+    //    yang dibaca adalah bubble basi thread itu.
     if req.stored_thread_id.is_none() {
-        let total_now = poll_once(&page)
-            .await
-            .map(|s| s.total)
-            .unwrap_or(0);
-        if needs_thread_reset(req.stored_thread_id, total_now) {
-            tracing::warn!(
-                "browser chat: halaman thread baru berisi {total_now} bubble — navigasi ulang ke /thread/new (P2)"
-            );
-            if page.goto(page_url).await.is_err() {
-                return Ok(finish_page_load_failure(page).await);
-            }
-            if wait_ready(&page, Duration::from_secs(30)).await.is_err()
-                || !wait_ws_ready(&page, Duration::from_secs(12)).await
-            {
-                return Ok(finish_page_load_failure(page).await);
-            }
-            let empty_deadline = Instant::now() + Duration::from_secs(10);
-            let mut empty = false;
-            while Instant::now() < empty_deadline {
-                match poll_once(&page).await {
-                    Ok(s) if s.total == 0 => {
-                        empty = true;
-                        break;
-                    }
-                    Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-                }
-            }
-            if !empty {
-                tracing::warn!(
-                    "browser chat: /thread/new tetap berisi bubble sesudah navigasi ulang — PageNotReady, prompt tidak dikirim (P2)"
-                );
+        match ensure_empty_thread(&page, page_url).await {
+            Ok(true) => {}
+            Ok(false) => {
                 let _ = page.close().await;
-                return Ok(BrowserChatResult {
-                    full_text: String::new(),
-                    first_token_ms: None,
-                    outcome: BrowserOutcome::PageNotReady,
-                    thread_id: None,
-                    images: Vec::new(),
-                });
+                return Ok(page_not_ready_result());
             }
+            Err(()) => return Ok(finish_page_load_failure(page).await),
         }
     }
 
@@ -1147,6 +1378,33 @@ async fn run_attempt(
     } else {
         req.prompt_new
     };
+    // Q5: langkah penentu untuk diagnosis dari journalctl.
+    tracing::info!(
+        "browser chat: mendarat thread={resolved_thread_id:?} continuing={continuing} prompt_len={}",
+        prompt.chars().count()
+    );
+
+    // Q2 — jeda tenang sesudah P2, SEBELUM isi prompt: greeting/dialog
+    // bisa render TELAT (sesudah cek P2 tapi sebelum snapshot base) —
+    // beri 1200 ms, lalu poll ulang; bila chat baru ternyata berisi
+    // bubble, jalankan lagi reset P2 sekali; bila tetap berisi ->
+    // PageNotReady. Dialog yang muncul saat jeda ikut ditutup (Q4).
+    // Hanya chat baru: thread lanjutan memang berisi bubble.
+    if req.stored_thread_id.is_none() {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        dismiss_dialogs(&page).await;
+        match ensure_empty_thread(&page, page_url).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = page.close().await;
+                return Ok(page_not_ready_result());
+            }
+            Err(()) => return Ok(finish_page_load_failure(page).await),
+        }
+        // Reset (bila terjadi) memuat ulang halaman — dialog bisa
+        // muncul lagi sesudah navigasi; tutup sekali lagi.
+        dismiss_dialogs(&page).await;
+    }
 
     // 4. Fokus + klik nyata di composer, lalu isi prompt (D7 —
     //    muse2api `_send`, engine.py:1155-1228).
@@ -1190,15 +1448,23 @@ async fn run_attempt(
     // P1: ikut potret TEKS bubble terakhir (muse2api `base_text`) —
     // angka saja tidak cukup: teks basi yang non-empty lolos sebagai
     // "token pertama" bila hanya angka yang dibandingkan.
-    let (base_agent_cnt, base_agent_total, base_text) = match poll_once(&page).await {
-        Ok(s) => (s.cnt, s.total, s.text),
-        Err(_) => (0, 0, String::new()),
-    };
+    // Q1: potret GANDA yang tenang — greeting yang render di antara
+    // snapshot tunggal dan kirim membuat guard P1 mati; snapshot yang
+    // tenang membuat greeting itu menjadi base (basi -> diabaikan).
+    // Q4: ikut potret jumlah bubble user (bukti server — prompt yang
+    // terkirim harus muncul sebagai bubble user).
+    let (base_agent_cnt, base_agent_total, base_text, base_user_cnt) =
+        capture_settled_base(&page).await;
+    tracing::info!(
+        "browser chat: base tenang cnt={base_agent_cnt} total={base_agent_total} user_cnt={base_user_cnt} sig={}",
+        text_sig(&base_text)
+    );
 
     // 5. Klik Send (D8 — resolver muse2api, tunggu siap s.d. 3 dtk);
     // fallback Ctrl+Enter lalu Enter via CDP nyata (D7).
     let click_js = click_send_js();
     let mut sent = false;
+    let mut send_method = "click";
     let send_deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < send_deadline {
         let res = page
@@ -1213,6 +1479,7 @@ async fn run_attempt(
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
     if !sent {
+        send_method = "enter";
         for modifiers in [1i64, 0i64] {
             cdp_press_enter(&page, modifiers).await;
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1238,6 +1505,8 @@ async fn run_attempt(
     // D4: jam token pertama + remedial kirim dihitung SEJAK KIRIM
     // (muse2api `t_sent`), bukan sejak launch browser.
     let sent_at = Instant::now();
+    // Q5: metode kirim untuk diagnosis (klik vs Enter).
+    tracing::info!("browser chat: prompt terkirim via {send_method}");
 
     // P3: thread yang terbentuk sesudah kirim — URL berubah dari
     // /thread/new ke /thread/<id> (bukti thread baru). Laporkan
@@ -1274,6 +1543,11 @@ async fn run_attempt(
     // 2 dtk sesudah klik ulang).
     let mut send_checked = false;
     let mut send_reclick_at: Option<Instant> = None;
+    // Q3: pernah melihat teks onboarding/greeting selama attempt ini
+    // (bila deadline token pertama habis dengan hanya itu -> Q6).
+    let mut saw_onboarding = false;
+    // Q4: verifikasi bukti server sudah dicek sekali atau belum.
+    let mut evidence_checked = false;
 
     loop {
         if started.elapsed() > chat_deadline {
@@ -1301,6 +1575,20 @@ async fn run_attempt(
         // atas prompt ini. Tanpa guard ini, teks basi dihitung token
         // pertama + dijadikan delta utuh, lalu Done ~200 ms.
         let is_stale = is_stale_text(&text, &base_text, state.cnt, base_agent_cnt);
+        // Q3: teks onboarding/greeting? Bukan jawaban — diperlakukan
+        // seperti teks basi (bukan token pertama, bukan delta, bukan
+        // Done). Greeting yang ke-render telat (sesudah snapshot base
+        // yang tenang) maupun jawaban nama dari akun yang onboarding-
+        // nya belum selesai sama-sama tertangkap di sini. Dicatat
+        // sekali per attempt untuk Q6.
+        let is_onboarding = !is_stale && is_onboarding_text(&text);
+        if is_onboarding && !saw_onboarding {
+            saw_onboarding = true;
+            tracing::warn!(
+                "browser chat: teks onboarding/greeting terdeteksi (Q3) sig={} — diabaikan, bukan jawaban",
+                text_sig(&text)
+            );
+        }
 
         // P4: verifikasi kirim segera (~2 dtk sesudah klik Send) —
         // prompt yang masih di kotak = klik tidak terkirim: klik ulang
@@ -1338,8 +1626,9 @@ async fn run_attempt(
         }
 
         // Kumpulkan src gambar bubble (D14) — gabungan antar poll.
-        // Poll basi di-skip: gambarnya milik jawaban LAMA.
-        if !is_stale {
+        // Poll basi/onboarding di-skip: gambarnya milik jawaban LAMA
+        // atau greeting, bukan jawaban attempt ini.
+        if !is_stale && !is_onboarding {
             for src in state.images {
                 if !seen_images.contains(&src) {
                     seen_images.push(src);
@@ -1348,9 +1637,15 @@ async fn run_attempt(
         }
 
         // Token pertama? (D4: jam dihitung sejak kirim, bukan launch.)
-        // P1: hanya dari teks yang lolos guard basi.
-        if !is_stale && first_token_ms.is_none() && !text.trim().is_empty() {
+        // P1: hanya dari teks yang lolos guard basi. Q3: teks
+        // onboarding TIDAK PERNAH menjadi token pertama.
+        if !is_stale && !is_onboarding && first_token_ms.is_none() && !text.trim().is_empty() {
             first_token_ms = Some(sent_at.elapsed().as_millis() as u64);
+            tracing::info!(
+                "browser chat: token pertama {}ms sig={}",
+                first_token_ms.unwrap(),
+                text_sig(&text)
+            );
         }
         // Deadline token pertama (40 dtk sejak kirim): belum ada token
         // sama sekali. Teks "Still sending"/"Connecting..." menandakan
@@ -1358,12 +1653,27 @@ async fn run_attempt(
         // client. P1: teks basi tidak pernah mengisi first_token_ms,
         // jadi deadline ini yang mengubah "tidak ada jawaban baru"
         // menjadi Timeout (bukan Done berisi teks basi).
-        if first_token_expired(first_token_ms.is_none(), sent_at.elapsed(), first_token_deadline) {
+        // Q6: bila yang muncul hanya teks onboarding selama budget ini
+        // -> outcome Onboarding (bukan Timeout biasa): akun upstream
+        // belum menyelesaikan onboarding nama panggilan.
+        if first_token_expired(first_token_ms.is_some(), sent_at.elapsed(), first_token_deadline) {
             if is_stuck_text(&text) {
                 tracing::warn!("browser chat: token pertama tidak datang, teks stuck terdeteksi");
             }
             let thread_id = current_thread_id(&page).await;
             let _ = page.close().await;
+            if saw_onboarding {
+                tracing::warn!(
+                    "browser chat: hanya teks onboarding dalam budget token pertama — outcome Onboarding (Q6)"
+                );
+                return Ok(BrowserChatResult {
+                    full_text,
+                    first_token_ms,
+                    outcome: BrowserOutcome::Onboarding,
+                    thread_id,
+                    images: Vec::new(),
+                });
+            }
             return Ok(BrowserChatResult {
                 full_text,
                 first_token_ms,
@@ -1373,11 +1683,43 @@ async fn run_attempt(
             });
         }
 
+        // Q4 — bukti server: prompt yang terkirim HARUS muncul sebagai
+        // bubble user di thread. Sekali, ~8 dtk sesudah kirim (masih
+        // jauh sebelum deadline 40 dtk): bila belum ada token pertama
+        // DAN kotak sudah kosong (prompt keluar dari composer) DAN
+        // jumlah bubble user tidak bertambah -> prompt hilang di
+        // perjalanan (klik terkirim tapi pesan tidak sampai ke server)
+        // -> Timeout. Token yang sudah datang adalah bukti kirim yang
+        // lebih kuat, jadi cek ini dilewati bila token sudah ada.
+        if !evidence_checked
+            && first_token_ms.is_none()
+            && sent_at.elapsed() > Duration::from_secs(8)
+        {
+            evidence_checked = true;
+            if state.composer_len == 0 && state.user_cnt <= base_user_cnt {
+                tracing::warn!(
+                    "browser chat: prompt tidak terlihat sebagai bubble user 8 dtk sesudah kirim (user_cnt={} base={} user_last_sig={}) — Timeout (Q4)",
+                    state.user_cnt,
+                    base_user_cnt,
+                    text_sig(&state.user_last)
+                );
+                let thread_id = current_thread_id(&page).await;
+                let _ = page.close().await;
+                return Ok(BrowserChatResult {
+                    full_text,
+                    first_token_ms,
+                    outcome: BrowserOutcome::Timeout,
+                    thread_id,
+                    images: Vec::new(),
+                });
+            }
+        }
+
         // Delta = sufiks baru; bila teks tidak melanjutkan teks lama
         // (bubble diganti), kirim teks baru utuh sebagai delta.
         // P1: poll basi tidak menghasilkan delta (prev_text tidak
         // diperbarui) — delta pertama jawaban segar nanti adalah teks
-        // segar itu utuh.
+        // segar itu utuh. Q3: sama untuk teks onboarding.
         let delta = if text.starts_with(&prev_text) {
             text[prev_text.len()..].to_string()
         } else if prev_text.is_empty() {
@@ -1387,7 +1729,7 @@ async fn run_attempt(
         } else {
             String::new()
         };
-        if !is_stale && !delta.is_empty() {
+        if !is_stale && !is_onboarding && !delta.is_empty() {
             full_text.push_str(&delta);
             prev_text = text.clone();
             yielded_any = true;
@@ -1410,8 +1752,8 @@ async fn run_attempt(
 
         // Deteksi kuota dari teks balasan (§1.4). P1: teks basi
         // di-skip — pesan kuota di bubble LAMA bukan bukti kuota
-        // attempt ini habis.
-        if !is_stale && is_quota_text(&text) {
+        // attempt ini habis. Q3: sama untuk teks onboarding.
+        if !is_stale && !is_onboarding && is_quota_text(&text) {
             let thread_id = current_thread_id(&page).await;
             let _ = page.close().await;
             if !yielded_any {
@@ -1491,8 +1833,9 @@ async fn run_attempt(
         // (should_finish menolak Done basi — teks lama yang "stabil"
         // bukan bukti jawaban selesai) dan tidak menaikkan
         // unchanged_polls — poll basi jatuh ke cabang else yang
-        // me-reset penghitung.
-        if !is_stale && (first_token_ms.is_some() || has_new_bubble) {
+        // me-reset penghitung. Q3: sama untuk teks onboarding —
+        // greeting yang "stabil" bukan bukti jawaban selesai.
+        if !is_stale && !is_onboarding && (first_token_ms.is_some() || has_new_bubble) {
             if text.len() == last_len {
                 unchanged_polls += 1;
             } else {
@@ -1507,6 +1850,14 @@ async fn run_attempt(
                 unchanged_polls,
             );
             if done {
+                // Q5: alasan Done untuk diagnosis (sidik + awalan teks
+                // — bukan teks utuh — + thread akhir).
+                let prefix: String = full_text.chars().take(60).collect();
+                tracing::info!(
+                    "browser chat: Done sig={} prefix={prefix:?} thread={:?}",
+                    text_sig(&full_text),
+                    current_thread_id(&page).await
+                );
                 let result = finish_done(
                     &page,
                     full_text,
@@ -1725,5 +2076,77 @@ mod tests {
         assert!(!needs_thread_reset(None, 0));
         assert!(!needs_thread_reset(Some("abc-123"), 5));
         assert!(!needs_thread_reset(Some("abc-123"), 0));
+    }
+
+    // ---- Q1–Q6: onboarding/greeting bukan jawaban ----
+
+    #[test]
+    fn teks_onboarding_bukan_jawaban() {
+        // Teks bf7c859c persis (ID): pertanyaan nama + bisa diubah.
+        assert!(is_onboarding_text(
+            "Kamu mau memanggilku apa? Kamu bisa mengubahnya kapan saja.\nScout Astro Muse"
+        ));
+        assert!(is_onboarding_text("Kamu mau memanggilku apa?"));
+        assert!(is_onboarding_text("What should I call you?"));
+        assert!(is_onboarding_text(
+            "What do you want to call me? You can change it anytime."
+        ));
+        // Jawaban asli: tidak mengandung pola onboarding.
+        assert!(!is_onboarding_text(
+            "Fotosintesis adalah proses tumbuhan mengubah cahaya matahari menjadi energi."
+        ));
+        assert!(!is_onboarding_text("Halo dari mock!"));
+        assert!(!is_onboarding_text(""));
+        // Teks PANJANG yang kebetulan mengandung frasa onboarding
+        // tidak ikut terfilter (jawaban asli yang diawali sapaan).
+        let long = format!(
+            "Kamu mau memanggilku apa? {}",
+            "Jawaban panjang sesudah sapaan. ".repeat(20)
+        );
+        assert!(long.chars().count() > 300);
+        assert!(!is_onboarding_text(&long));
+        // Batas 300 karakter: tepat 300 masih dihitung, 301 tidak.
+        // ("Kamu mau memanggilku apa? " = 26 karakter.)
+        let at_limit = format!("{}{}", "Kamu mau memanggilku apa? ", "x".repeat(274));
+        assert_eq!(at_limit.chars().count(), 300);
+        assert!(is_onboarding_text(&at_limit));
+        let over_limit = format!("{at_limit}x");
+        assert_eq!(over_limit.chars().count(), 301);
+        assert!(!is_onboarding_text(&over_limit));
+        // Teks STATIS layar onboarding (bukti Rams 19:56 WIB — chat
+        // 5be95862, "kamu lagi apa" 3x dijawab teks identik yang tidak
+        // ada di riwayat upstream): frasa hubungkan-aplikasi cocok
+        // walau pendek maupun PANJANG (marker any-len).
+        assert!(is_onboarding_text(
+            "Hubungkan aplikasi Anda Gmail Kelola kotak masuk... Mau mulai dengan menghubungkan Gmail?"
+        ));
+        let long_static = format!(
+            "Hubungkan aplikasi Anda {} Mau mulai dengan menghubungkan Gmail?",
+            "teks layar onboarding yang panjang. ".repeat(20)
+        );
+        assert!(long_static.chars().count() > 300);
+        assert!(is_onboarding_text(&long_static));
+        // Padanannya dalam bahasa Inggris.
+        assert!(is_onboarding_text("Connect your apps to get started"));
+        assert!(is_onboarding_text(
+            "Would you like to start by connecting Gmail?"
+        ));
+        // Konfirmasi nama (bukti Rams 20:07 WIB, chat 4a4c6325).
+        assert!(is_onboarding_text(
+            "Siap, king. Mulai sekarang aku panggil kamu king."
+        ));
+    }
+
+    #[test]
+    fn sidik_teks_untuk_log() {
+        // Sama untuk teks sama, beda untuk teks beda; tidak memuat
+        // teks utuh (Q5: isi chat tidak boleh ke log).
+        let a = text_sig("Kamu mau memanggilku apa?");
+        let b = text_sig("Kamu mau memanggilku apa?");
+        let c = text_sig("Halo dari mock!");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(a.starts_with("len=25 hash="));
+        assert!(!a.contains("memanggilku"));
     }
 }

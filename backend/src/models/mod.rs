@@ -3,6 +3,7 @@
 // di modul berikutnya — satu struct per tabel, namanya sama dengan tabel.
 
 pub mod cookies;
+pub mod upstream_logs;
 
 use sqlx::PgPool;
 

@@ -399,6 +399,9 @@ impl NativeClient {
                 BrowserOutcome::PageNotReady => {
                     Some("halaman muse.ai belum siap (timeout hidrasi)".to_string())
                 }
+                BrowserOutcome::Onboarding => {
+                    Some("akun upstream meminta nama panggilan (onboarding)".to_string())
+                }
                 BrowserOutcome::Timeout => {
                     Some("token pertama tidak datang dalam batas waktu".to_string())
                 }
@@ -441,6 +444,42 @@ impl NativeClient {
             tmap.entry(attempt_id).or_insert(None);
         } else {
             tmap.remove(&attempt_id);
+        }
+    }
+
+    /// Tulis satu baris log upstream (migrasi 0010, best-effort):
+    /// prompt yang benar-benar dikirim + respons + outcome attempt ini.
+    /// Gagal tulis = warn saja, chat tetap jalan (log ini pelengkap
+    /// diagnosis, bukan inti). Tamu ephemeral ikut tercatat (tanpa
+    /// conversation_id) — ini log operasional admin, bukan penyimpanan
+    /// konten tamu.
+    #[allow(clippy::too_many_arguments)]
+    async fn log_upstream_attempt(
+        &self,
+        plan: &ChatPlan,
+        cookie_id: Uuid,
+        thread_id: Option<&str>,
+        prompt_sent: &str,
+        response_text: &str,
+        outcome: &str,
+        first_token_ms: Option<i64>,
+        duration_ms: i64,
+    ) {
+        if let Err(e) = crate::models::upstream_logs::insert_upstream_chat_log(
+            &self.pool,
+            plan.conversation_id,
+            plan.user_id,
+            Some(cookie_id),
+            thread_id,
+            prompt_sent,
+            response_text,
+            outcome,
+            first_token_ms,
+            Some(duration_ms),
+        )
+        .await
+        {
+            tracing::warn!("upstream log: gagal mencatat attempt {outcome}: {e}");
         }
     }
 
@@ -625,6 +664,14 @@ impl NativeClient {
                 }
             }
 
+            // Q5: langkah penentu attempt ini untuk diagnosis.
+            tracing::info!(
+                "native chat: attempt conversation={:?} cookie={} thread={:?}",
+                plan.conversation_id,
+                meta.label,
+                live_thread_id
+            );
+
             // Jalankan browser (deltas mengalir lewat channel).
             let (btx, mut brx) = mpsc::channel::<BrowserEvent>(64);
             let cfg = Arc::clone(&self.config);
@@ -639,6 +686,11 @@ impl NativeClient {
             let prompt_continue_clone = prompt_continue.clone();
             let stored_thread_clone = live_thread_id.clone();
             let capture_images = plan.conversation_id.is_some();
+            // Log upstream (migrasi 0010): jam mulai attempt + thread
+            // yang dipakai saat kirim (untuk menentukan prompt yang
+            // benar-benar dikirim: prompt_continue vs prompt_new).
+            let attempt_started = std::time::Instant::now();
+            let stored_at_send = live_thread_id.clone();
             let handle = tokio::spawn(async move {
                 let req = super::browser::BrowserChatRequest {
                     prompt_new: &prompt_new_clone,
@@ -701,19 +753,83 @@ impl NativeClient {
             drop(permit);
             drop(lock);
 
+            // Prompt yang BENAR-BENAR dikirim (log upstream, migrasi
+            // 0010): browser memakai prompt_continue hanya bila ia
+            // melanjutkan thread tersimpan (thread yang dikirim ==
+            // thread yang dilaporkan pra-kirim); bila tidak, prompt_new.
+            // Dihitung di sini supaya ketiga cabang hasil di bawah
+            // (sukses + dua error) memakai nilai yang sama.
+            let continuing = matches!(
+                (&stored_at_send, &pre_send_thread_id),
+                (Some(s), Some(p)) if s == p
+            );
+            let prompt_sent: &str = if continuing {
+                prompt_continue.as_deref().unwrap_or(&prompt_new)
+            } else {
+                &prompt_new
+            };
+            let attempt_ms = attempt_started.elapsed().as_millis() as i64;
+
             let result = match outcome {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => {
+                    // Attempt selesai sebagai error browser — tetap
+                    // dicatat (outcome "error", respons = pesan error).
+                    self.log_upstream_attempt(
+                        &plan,
+                        current,
+                        live_thread_id.as_deref(),
+                        prompt_sent,
+                        &e.to_string(),
+                        "error",
+                        None,
+                        attempt_ms,
+                    )
+                    .await;
                     let _ = tx
                         .send(sse_error_line("server_error", &e.to_string()))
                         .await;
                     return;
                 }
                 Err(e) => {
+                    self.log_upstream_attempt(
+                        &plan,
+                        current,
+                        live_thread_id.as_deref(),
+                        prompt_sent,
+                        &format!("task browser gagal: {e}"),
+                        "error",
+                        None,
+                        attempt_ms,
+                    )
+                    .await;
                     let _ = tx.send(sse_error_line("server_error", &e.to_string())).await;
                     return;
                 }
             };
+
+            // Q5: hasil attempt untuk diagnosis (cookie + outcome).
+            tracing::info!(
+                "native chat: attempt cookie {} outcome {:?} thread={:?}",
+                meta.label,
+                result.outcome,
+                result.thread_id
+            );
+
+            // Log upstream (migrasi 0010): satu baris per attempt yang
+            // selesai — prompt yang dikirim + respons + outcome.
+            // Best-effort (gagal tulis hanya warn, lihat helper).
+            self.log_upstream_attempt(
+                &plan,
+                current,
+                result.thread_id.as_deref(),
+                prompt_sent,
+                &result.full_text,
+                outcome_as_str(&result.outcome),
+                result.first_token_ms.map(|v| v as i64),
+                attempt_ms,
+            )
+            .await;
 
             match result.outcome {
                 BrowserOutcome::Done => {
@@ -911,6 +1027,35 @@ impl NativeClient {
                         .await;
                     return;
                 }
+                BrowserOutcome::Onboarding => {
+                    // Q6: akun upstream dalam keadaan onboarding
+                    // ("mau memanggilku apa") — cookie lain (akun lain)
+                    // mungkin tidak, jadi perlakukan seperti PageNotReady
+                    // (advance bila belum ada delta, tanpa menulis dead)
+                    // tapi dengan pesan yang menyebut penyebabnya.
+                    // D3(b): percobaan berikutnya dipaksa probe dulu.
+                    last_failure = Some(UpstreamError::Timeout(
+                        "Akun upstream meminta nama panggilan (onboarding) — selesaikan di browser."
+                            .to_string(),
+                    ));
+                    force_probe = true;
+                    if !yielded_any {
+                        match self.advance(&plan, current, &mut tried).await {
+                            Some(next) => {
+                                current = next;
+                                continue;
+                            }
+                            None => break,
+                        }
+                    }
+                    let _ = tx
+                        .send(sse_error_line(
+                            "onboarding",
+                            "Akun upstream meminta nama panggilan — selesaikan onboarding di browser.",
+                        ))
+                        .await;
+                    return;
+                }
                 BrowserOutcome::Timeout => {
                     let _ = tx
                         .send(sse_error_line(
@@ -928,6 +1073,10 @@ impl NativeClient {
             Some(UpstreamError::QuotaExhausted(m)) => ("quota_exceeded", m.clone()),
             Some(UpstreamError::SessionDead(m)) => ("session_dead", m.clone()),
             Some(UpstreamError::NoCookie(m)) => ("server_error", m.clone()),
+            // Q6: hanya PageNotReady/Onboarding yang mengisi
+            // last_failure dengan Timeout + pesan spesifik — pakai
+            // pesannya (bukan generik) supaya penyebabnya kelihatan.
+            Some(UpstreamError::Timeout(m)) => ("timeout", m.clone()),
             _ => (
                 "server_error",
                 "Sesi upstream habis, admin sedang memperbaikinya.".to_string(),
@@ -1043,6 +1192,20 @@ impl NativeClient {
 /// conversation? Hanya bila id muncul sesudah kirim (thread baru
 /// terbentuk), atau id itu melanjutkan thread tersimpan conversation
 /// ini. Id pra-kirim yang bukan lanjutan = pendaratan salah.
+/// Outcome attempt native -> string kolom `outcome` log upstream
+/// (migrasi 0010). Kuota sebelum/sesudah yield disatukan jadi "quota"
+/// (bedanya sudah terlihat dari respons yang terekam).
+fn outcome_as_str(outcome: &BrowserOutcome) -> &'static str {
+    match outcome {
+        BrowserOutcome::Done => "done",
+        BrowserOutcome::Timeout => "timeout",
+        BrowserOutcome::SessionDead => "session_dead",
+        BrowserOutcome::PageNotReady => "page_not_ready",
+        BrowserOutcome::Onboarding => "onboarding",
+        BrowserOutcome::QuotaBeforeYield | BrowserOutcome::QuotaMidStream => "quota",
+    }
+}
+
 fn should_save_thread(pre_send: bool, continuing: bool) -> bool {
     !pre_send || continuing
 }

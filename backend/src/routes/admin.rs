@@ -144,6 +144,60 @@ pub async fn list_audit_logs(
     ))
 }
 
+// ===========================================================================
+// Log upstream chat native (migrasi 0010 — permintaan Rams 19:56 WIB):
+// satu baris per percobaan chat native (prompt yang dikirim + respons
+// + outcome), untuk halaman "Log Upstream" di admin-web. Tamu ephemeral
+// ikut tercatat (conversation_id NULL). Nilai cookie TIDAK PERNAH tampil
+// di sini — hanya cookie_id + label.
+//   GET /api/admin/upstream-logs     -> list + filter + paginasi
+//   GET /api/admin/upstream-logs/:id -> detail (prompt + respons lengkap)
+// ===========================================================================
+
+#[derive(Deserialize)]
+pub struct UpstreamLogQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub conversation_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub cookie_id: Option<Uuid>,
+    pub outcome: Option<String>,
+}
+
+pub async fn list_upstream_logs(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Query(q): Query<UpstreamLogQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let (limit, offset) = page(&Pagination {
+        limit: q.limit,
+        offset: q.offset,
+    });
+    let filter = crate::models::upstream_logs::UpstreamLogFilter {
+        conversation_id: q.conversation_id,
+        user_id: q.user_id,
+        cookie_id: q.cookie_id,
+        outcome: q.outcome,
+    };
+    let logs =
+        crate::models::upstream_logs::list_upstream_logs(&state.pool, &filter, limit, offset)
+            .await?;
+    Ok(Json(
+        json!({ "upstream_logs": logs, "limit": limit, "offset": offset }),
+    ))
+}
+
+pub async fn get_upstream_log(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let log = crate::models::upstream_logs::get_upstream_log(&state.pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("log upstream tidak ditemukan".to_string()))?;
+    Ok(Json(json!({ "upstream_log": log })))
+}
+
 // ============================================================================
 // Cookie upstream (Modul 10) — semua endpoint di bawah butuh role admin.
 // KEAMANAN: nilai header cookie TIDAK PERNAH muncul di respons, log,

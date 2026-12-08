@@ -104,6 +104,7 @@
 		{ id: 'plans', href: '/paket', label: $dict.nav.plans, icon: 'tag' },
 		{ id: 'methods', href: '/metode', label: $dict.nav.methods, icon: 'wallet' },
 		{ id: 'cookies', href: '/cookie', label: $dict.nav.cookies, icon: 'key' },
+		{ id: 'upstream-logs', href: '/upstream-logs', label: $dict.nav.upstreamLogs, icon: 'file' },
 		{ id: 'audit', href: '/audit', label: $dict.nav.audit, icon: 'list' }
 	]);
 

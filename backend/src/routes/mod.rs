@@ -125,6 +125,9 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/admin/payments", get(admin::list_payments))
         .route("/api/admin/usage", get(admin::usage))
         .route("/api/admin/audit-logs", get(admin::list_audit_logs))
+        // Log upstream chat native (migrasi 0010, permintaan Rams).
+        .route("/api/admin/upstream-logs", get(admin::list_upstream_logs))
+        .route("/api/admin/upstream-logs/{id}", get(admin::get_upstream_log))
         .with_state(state)
 }
 

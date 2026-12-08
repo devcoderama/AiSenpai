@@ -209,6 +209,23 @@ export interface AuditLog {
 	created_at: string;
 }
 
+// ---- Log upstream chat native (migrasi 0010) ----
+export interface UpstreamChatLog {
+	id: string;
+	conversation_id: string | null;
+	user_id: string | null;
+	cookie_id: string | null;
+	thread_id: string | null;
+	prompt_text: string;
+	response_text: string;
+	outcome: string;
+	first_token_ms: number | null;
+	duration_ms: number | null;
+	created_at: string;
+	user_email: string | null;
+	cookie_label: string | null;
+}
+
 export interface MyUsage {
 	week_start: string;
 	total_tokens_estimated: number;
@@ -256,6 +273,30 @@ export async function fetchAuditLogs(params: { limit?: number; offset?: number }
 	return apiAuth<{ audit_logs: AuditLog[]; limit: number; offset: number }>(
 		`/api/admin/audit-logs?${qs}`
 	);
+}
+
+export async function fetchUpstreamLogs(params: {
+	limit?: number;
+	offset?: number;
+	conversation_id?: string;
+	user_id?: string;
+	cookie_id?: string;
+	outcome?: string;
+}) {
+	const qs = new URLSearchParams();
+	qs.set('limit', String(params.limit ?? 20));
+	qs.set('offset', String(params.offset ?? 0));
+	if (params.conversation_id) qs.set('conversation_id', params.conversation_id);
+	if (params.user_id) qs.set('user_id', params.user_id);
+	if (params.cookie_id) qs.set('cookie_id', params.cookie_id);
+	if (params.outcome) qs.set('outcome', params.outcome);
+	return apiAuth<{ upstream_logs: UpstreamChatLog[]; limit: number; offset: number }>(
+		`/api/admin/upstream-logs?${qs}`
+	);
+}
+
+export async function fetchUpstreamLog(id: string): Promise<{ upstream_log: UpstreamChatLog }> {
+	return apiAuth(`/api/admin/upstream-logs/${encodeURIComponent(id)}`);
 }
 
 export async function fetchMyUsage(): Promise<MyUsage> {

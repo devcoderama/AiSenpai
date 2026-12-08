@@ -67,6 +67,15 @@ const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAI
 document.querySelector('[data-testid="hatch-composer-send-button"]').addEventListener('click', async () => {
   const ta = document.querySelector('textarea');
   try { await fetch('/__prompt', { method: 'POST', body: ta.value }); } catch (e) {}
+  // Q4: pesan yang terkirim muncul sebagai bubble user + composer
+  // dikosongkan (perilaku muse.ai asli — bukti server bahwa prompt
+  // sampai ke thread). Tanpa ini, verifikasi bukti server Q4 tidak
+  // bisa diuji (dan P4 akan klik ulang tanpa henti).
+  const ub = document.createElement('div');
+  ub.className = 'hatch-chat-groupable-bubble chat-user-bubble';
+  ub.textContent = ta.value;
+  document.getElementById('chat').appendChild(ub);
+  ta.value = '';
   if (window.location.pathname.endsWith('/thread/new')) {
     try {
       const id = await (await fetch('/__next-thread-id')).text();
@@ -121,6 +130,9 @@ struct MockState {
     /// Berapa kali /once-stale/thread/new disajikan (P1–P4): sajian
     /// pertama berisi bubble basi, sajian berikut halaman kosong.
     once_stale_served: tokio::sync::Mutex<u32>,
+    /// Apakah tombol tutup dialog diklik (Q4): handler
+    /// /__dialog-closed mencatatnya.
+    dialog_closed: tokio::sync::Mutex<bool>,
 }
 
 /// Halaman thread dengan SATU bubble agen basi (P1–P4 — meniru thread
@@ -173,6 +185,149 @@ async fn mock_land_new_page(
         .push(uri.path().to_string());
     // /thread/new me-redirect ke thread lama akun (P3).
     axum::response::Redirect::temporary("/land/thread/preexisting-1").into_response()
+}
+
+/// Halaman dengan greeting onboarding yang render TELAT (Q1–Q3):
+/// greeting muncul 600 ms sesudah textarea pertama kali difokuskan —
+/// yaitu sesudah cek P2 tapi di jendela snapshot base. Bila guard
+/// bekerja, greeting menjadi base (basi) / difilter Q3, dan jawaban
+/// yang dikembalikan tetap "Halo dari mock!", bukan greeting.
+fn greet_html() -> String {
+    const GREET_SNIPPET: &str = r#"
+let greetDone = false;
+document.querySelector('textarea').addEventListener('focus', () => {
+  if (greetDone) return; greetDone = true;
+  setTimeout(() => {
+    const b = document.createElement('div');
+    b.className = 'hatch-chat-groupable-bubble hatch-agent-bubble-bg';
+    const s = document.createElement('span');
+    s.textContent = 'Kamu mau memanggilku apa? Kamu bisa mengubahnya kapan saja. Scout Astro Muse';
+    b.appendChild(s);
+    document.getElementById('chat').appendChild(b);
+  }, 600);
+});
+"#;
+    MOCK_THREAD_HTML.replacen("</script>", &format!("{GREET_SNIPPET}</script>"), 1)
+}
+
+async fn mock_greet_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    Html(greet_html()).into_response()
+}
+
+/// Halaman yang "jawaban" modelnya ADALAH teks onboarding (Q3+Q6):
+/// chunk jawaban diganti greeting bf7c859c. Poller harus memfilter
+/// semuanya -> outcome Onboarding, 0 delta, full_text kosong.
+fn onboarding_answer_html() -> String {
+    MOCK_THREAD_HTML.replacen(
+        r#"const chunks = ["Halo ", "dari ", "mock!"];"#,
+        r#"const chunks = ["Kamu mau memanggilku apa? ", "Kamu bisa mengubahnya kapan saja. ", "Scout Astro Muse"];"#,
+        1,
+    )
+}
+
+async fn mock_onboard_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    Html(onboarding_answer_html()).into_response()
+}
+
+/// Halaman yang "jawaban" modelnya ADALAH teks statis layar onboarding
+/// (Q3 — bukti Rams 19:56 WIB, chat 5be95862: "Hubungkan aplikasi Anda
+/// Gmail Kelola kotak masuk... Mau mulai dengan menghubungkan Gmail?..."
+/// 3x identik, bukan isi thread). Poller harus memfilter semuanya ->
+/// outcome Onboarding, walau teksnya lebih panjang dari chunk greeting.
+fn onboarding_static_html() -> String {
+    MOCK_THREAD_HTML.replacen(
+        r#"const chunks = ["Halo ", "dari ", "mock!"];"#,
+        r#"const chunks = ["Hubungkan aplikasi Anda ", "Gmail Kelola kotak masuk... ", "Mau mulai dengan menghubungkan Gmail?"];"#,
+        1,
+    )
+}
+
+async fn mock_onboard_static_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    Html(onboarding_static_html()).into_response()
+}
+
+/// Halaman dengan dialog overlay [role=dialog] (Q4): tombol tutup
+/// mencatat ke server (/__dialog-closed) lalu menghapus dialog.
+/// Meniru dialog onboarding muse.ai yang menutupi composer.
+fn dialog_html() -> String {
+    const DIALOG_HTML: &str = r#"<div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)"><div><p>Selamat datang di Muse!</p><button aria-label="Close">Tutup</button></div></div>
+<script>
+document.querySelector('[role="dialog"] button').addEventListener('click', async () => {
+  try { await fetch('/__dialog-closed', {method: 'POST'}); } catch (e) {}
+  const d = document.querySelector('[role="dialog"]');
+  if (d) d.remove();
+});
+</script>
+"#;
+    MOCK_THREAD_HTML.replacen("</body>", &format!("{DIALOG_HTML}</body>"), 1)
+}
+
+async fn mock_dialog_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    Html(dialog_html()).into_response()
+}
+
+async fn mock_dialog_closed(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+) {
+    *st.dialog_closed.lock().await = true;
+}
+
+/// Halaman yang kirimnya TIDAK PERNAH memunculkan bubble user (Q4):
+/// composer dikosongkan tapi tidak ada bubble apa pun — prompt hilang
+/// di perjalanan. Harus Timeout di ~8 dtk (bukti server), bukan
+/// menunggu deadline token pertama 40 dtk.
+const MOCK_NO_USER_BUBBLE_HTML: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>mock no-user-bubble</title></head>
+<body><main>
+<div id="chat"></div>
+<textarea placeholder="Tanya apa saja"></textarea>
+<button data-testid="hatch-composer-send-button">Kirim</button>
+</main>
+<script>
+document.querySelector('[data-testid="hatch-composer-send-button"]').addEventListener('click', async () => {
+  const ta = document.querySelector('textarea');
+  try { await fetch('/__prompt', { method: 'POST', body: ta.value }); } catch (e) {}
+  ta.value = '';
+});
+</script></body></html>"#;
+
+async fn mock_no_user_bubble_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    Html(MOCK_NO_USER_BUBBLE_HTML).into_response()
 }
 
 async fn mock_thread_page(
@@ -340,6 +495,18 @@ async fn start_mock_server() -> (u16, std::sync::Arc<MockState>) {
         .route("/always-stale/thread/{id}", get(mock_thread_page))
         .route("/land/thread/new", get(mock_land_new_page))
         .route("/land/thread/{id}", get(mock_thread_page))
+        // Varian Q1–Q6 (lihat mock_greet_page dkk).
+        .route("/greet/thread/new", get(mock_greet_page))
+        .route("/greet/thread/{id}", get(mock_thread_page))
+        .route("/onboard/thread/new", get(mock_onboard_page))
+        .route("/onboard/thread/{id}", get(mock_thread_page))
+        .route("/onboard-static/thread/new", get(mock_onboard_static_page))
+        .route("/onboard-static/thread/{id}", get(mock_thread_page))
+        .route("/dialog/thread/new", get(mock_dialog_page))
+        .route("/dialog/thread/{id}", get(mock_thread_page))
+        .route("/no-user-bubble/thread/new", get(mock_no_user_bubble_page))
+        .route("/no-user-bubble/thread/{id}", get(mock_no_user_bubble_page))
+        .route("/__dialog-closed", post(mock_dialog_closed))
         .route("/__img/cat.png", get(mock_png))
         .route("/__next-thread-id", get(mock_next_thread_id))
         .route("/__prompt", post(mock_record_prompt))
@@ -1252,7 +1419,11 @@ async fn cookie_allocation_zero_user_and_guest_fallback() {
         );
 
         // (D4) Slot penuh: VIP dengan 5 assignment + cookie Z
-        // nol-pemakai -> pin Z, TANPA assignment baru (tetap 5).
+        // nol-pemakai -> pin ke SET SENDIRI (slot 1, least-loaded),
+        // BUKAN ke Z. Perbaikan 8 Des 2026: dulu pin Z tanpa syarat
+        // — user dengan set penuh tidak boleh memakai cookie ke-2
+        // lewat jalur nol-pemakai (produksi: free ter-assign "muse2"
+        // tapi chat baru di-pin ke "muse 1.1"). Assignment tetap 5.
         let u_vip2 = insert_test_user(&pg.pool, "vip2@tes.local", "vip").await;
         let mut d_ids = Vec::new();
         for i in 1..=5 {
@@ -1273,7 +1444,11 @@ async fn cookie_allocation_zero_user_and_guest_fallback() {
         let pin4 = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_vip2), "vip")
             .await
             .expect("pick vip2");
-        assert_eq!(pin4, Some(z), "vip2 slot penuh harus tetap pin ke Z");
+        assert_eq!(
+            pin4,
+            Some(d_ids[0]),
+            "vip2 slot penuh harus pin ke set sendiri (slot 1), bukan Z"
+        );
         let asg4 = cookies::list_user_assignments(&pg.pool, u_vip2)
             .await
             .expect("assignment vip2 sesudah pick");
@@ -1411,6 +1586,73 @@ async fn cookie_allocation_zero_user_and_guest_fallback() {
     })
     .await;
     assert!(res.is_ok(), "tes alokasi 0008 kehabisan waktu 120 dtk");
+}
+
+/// Perbaikan pin free 8 Des 2026 (Tugas A): user free dengan set
+/// PENUH (1 assignment) + cookie unassigned sehat HARUS di-pin ke
+/// cookie ASSIGNED-nya — bukan ke cookie unassigned (dulu: return
+/// nol-pemakai tanpa syarat membuat chat baru free ter-assign "muse2"
+/// tapi di-pin ke "muse 1.1"). User free dengan 0 assignment tetap
+/// dapat cookie unassigned + assignment baru (jalur lama dipertahankan).
+#[tokio::test]
+async fn pin_free_set_penuh_tidak_pakai_unassigned() {
+    let res = tokio::time::timeout(Duration::from_secs(120), async {
+        let Some(pg) = TempPg::start().await else {
+            return; // Pesan skip sudah dicetak di start().
+        };
+        let key = [0u8; 32];
+        let x = insert_dummy_cookie(&pg.pool, &key, "t-X", "hatch_sess=t-x; hatch_vml=t-vml-x")
+            .await;
+        let y = insert_dummy_cookie(&pg.pool, &key, "t-Y", "hatch_sess=t-y; hatch_vml=t-vml-y")
+            .await;
+
+        // (a) Free dengan set penuh (1 assignment ke X) + Y unassigned
+        // sehat -> pin HARUS X, dua kali berturut-turut; assignment
+        // tetap 1 dan Y tidak pernah masuk set.
+        let u_full = insert_test_user(&pg.pool, "free-full@tes.local", "free").await;
+        cookies::add_assignment(&pg.pool, u_full, x, 1, None)
+            .await
+            .expect("assignment free-full/X");
+        for _ in 0..2 {
+            let pin = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_full), "free")
+                .await
+                .expect("pick free-full");
+            assert_eq!(
+                pin,
+                Some(x),
+                "free set penuh harus pin ke cookie assigned (X), bukan unassigned (Y)"
+            );
+        }
+        let asg_full = cookies::list_user_assignments(&pg.pool, u_full)
+            .await
+            .expect("assignment free-full sesudah pick");
+        assert_eq!(asg_full.len(), 1, "free-full harus tetap 1 assignment");
+        assert_eq!(asg_full[0].cookie_id, x);
+        assert!(
+            !asg_full.iter().any(|a| a.cookie_id == y),
+            "Y tidak boleh masuk assignment free-full"
+        );
+
+        // (b) Free dengan 0 assignment -> tetap dapat Y (unassigned)
+        // + assignment baru slot 1 ke Y.
+        let u_empty = insert_test_user(&pg.pool, "free-empty@tes.local", "free").await;
+        let pin_b = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_empty), "free")
+            .await
+            .expect("pick free-empty");
+        assert_eq!(
+            pin_b,
+            Some(y),
+            "free 0 assignment harus pin ke cookie unassigned (Y)"
+        );
+        let asg_b = cookies::list_user_assignments(&pg.pool, u_empty)
+            .await
+            .expect("assignment free-empty sesudah pick");
+        assert_eq!(asg_b.len(), 1, "free-empty harus dapat 1 assignment");
+        assert_eq!(asg_b[0].cookie_id, y);
+        assert_eq!(asg_b[0].slot, 1);
+    })
+    .await;
+    assert!(res.is_ok(), "tes pin free kehabisan waktu 120 dtk");
 }
 
 /// E2E P1–P4 — gejala produksi 8 Des 2026: dua chat baru berbeda
@@ -1650,4 +1892,423 @@ async fn native_e2e_stale_bubble_p1p4() {
     })
     .await;
     assert!(res.is_ok(), "tes P1–P4 kehabisan waktu 240 dtk");
+}
+
+/// E2E Q1–Q6 — gejala produksi 8 Des 2026 (chat bf7c859c): prompt
+/// fotosintesis dijawab greeting onboarding "Kamu mau memanggilku
+/// apa? Kamu bisa mengubahnya kapan saja. Scout Astro Muse".
+/// Skenario memakai halaman mock bervarian (lihat mock_*_page):
+/// - A: /greet/thread/new — greeting render TELAT (600 ms sesudah
+///   fokus, di jendela snapshot base) -> jawaban harus tetap "Halo
+///   dari mock!", greeting TIDAK BOLEH muncul di jawaban.
+/// - B: /onboard/thread/new — "jawaban" model ADALAH teks onboarding
+///   -> outcome Onboarding (Q6), 0 delta, full_text kosong.
+/// - C: /dialog/thread/new — dialog overlay [role=dialog] saat load
+///   -> dialog harus ditutup (Q4) + chat tetap [DONE].
+/// - D: /no-user-bubble/thread/new — kirim tanpa bubble user ->
+///   Timeout di ~8 dtk (bukti server Q4), bukan deadline 40 dtk.
+#[tokio::test]
+async fn native_e2e_onboarding_q1q6() {
+    let res = tokio::time::timeout(Duration::from_secs(240), async {
+        let Some(chrome) = detect_chromium_path(None) else {
+            eprintln!("SKIP e2e: Chromium tidak ditemukan");
+            return;
+        };
+        let Some(pg) = TempPg::start().await else {
+            return; // Pesan skip sudah dicetak di start().
+        };
+        let (mock_port, mock_state) = start_mock_server().await;
+        let upload_dir =
+            std::env::temp_dir().join(format!("aisenpai-e2e-q1q6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&upload_dir);
+        std::fs::create_dir_all(&upload_dir).expect("buat upload dir tes");
+        let cfg = Arc::new(test_config(&pg, mock_port, &chrome, &upload_dir));
+        let key = cfg.cookie_enc_key.expect("COOKIE_ENC_KEY tes harus ada");
+        let _a = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "q1q6-A",
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+        )
+        .await;
+
+        // ---- Skenario A (Q1+Q2+Q3): greeting telat render.
+        let cfg_a = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/greet/thread/new");
+            Arc::new(c)
+        };
+        let client_a = NativeClient::new(pg.pool.clone(), Arc::clone(&cfg_a));
+        let conv_a = crate::models::create_conversation(
+            &pg.pool,
+            None,
+            Some("q1q6-dev-a"),
+            None,
+            "tes greeting telat",
+            "muse-spark",
+        )
+        .await
+        .expect("buat conversation A");
+        let ctx_a = ChatContext {
+            user_id: None,
+            role: "guest".to_string(),
+            conversation_id: Some(conv_a.id),
+            attempt_id: uuid::Uuid::new_v4(),
+            guest_device_id: Some("q1q6-dev-a".to_string()),
+            ephemeral: false,
+            client_thread_id: None,
+        };
+        let (raw_a, answer_a) = drain_chat(
+            &client_a,
+            &[UpstreamMessage {
+                role: "user".to_string(),
+                content: "jelaskan fotosintesis dengan bahasa sederhana".to_string(),
+            }],
+            &ctx_a,
+        )
+        .await;
+        assert!(
+            raw_a.contains("data: [DONE]"),
+            "skenario A harus [DONE], dapat: {raw_a}"
+        );
+        assert!(
+            answer_a.contains("Halo dari mock!"),
+            "skenario A harus berisi jawaban mock yang segar, dapat: {answer_a:?}"
+        );
+        assert!(
+            !answer_a.contains("memanggilku apa"),
+            "skenario A TIDAK BOLEH berisi teks greeting onboarding, dapat: {answer_a:?}"
+        );
+
+        // ---- Skenario B (Q3+Q6): jawaban = onboarding -> Onboarding.
+        let cfg_b = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/onboard/thread/new");
+            // Deadline token pertama dipendekkan supaya tes tidak
+            // menunggu 40 dtk penuh — outcome-nya yang dibuktikan.
+            c.native_first_token_timeout_secs = 10;
+            Arc::new(c)
+        };
+        let (btx, mut brx) = tokio::sync::mpsc::channel::<BrowserEvent>(64);
+        let drain_b = tokio::spawn(async move {
+            let mut deltas = 0usize;
+            while let Some(ev) = brx.recv().await {
+                if matches!(ev, BrowserEvent::Delta(_)) {
+                    deltas += 1;
+                }
+            }
+            deltas
+        });
+        let req_b = BrowserChatRequest {
+            prompt_new: "jelaskan fotosintesis dengan bahasa sederhana",
+            prompt_continue: None,
+            stored_thread_id: None,
+            page_url: &cfg_b.muse_chat_url,
+            capture_images: false,
+        };
+        let started_b = std::time::Instant::now();
+        let result_b = run_browser_chat(
+            &cfg_b,
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+            &req_b,
+            btx,
+        )
+        .await
+        .expect("run_browser_chat B tidak boleh error");
+        let deltas_b = drain_b.await.expect("drain B");
+        assert_eq!(
+            result_b.outcome,
+            BrowserOutcome::Onboarding,
+            "skenario B harus Onboarding (Q6), dapat: {:?}",
+            result_b.outcome
+        );
+        assert!(
+            result_b.full_text.is_empty(),
+            "skenario B full_text harus kosong, dapat: {:?}",
+            result_b.full_text
+        );
+        assert_eq!(deltas_b, 0, "skenario B tidak boleh ada delta");
+        assert!(
+            started_b.elapsed() < Duration::from_secs(25),
+            "skenario B harus selesai dalam budget token pertama (10 dtk) + overhead, elapsed: {:?}",
+            started_b.elapsed()
+        );
+
+        // ---- Skenario E (Q3 any-len): jawaban = teks statis layar
+        // onboarding "Hubungkan aplikasi Anda ... Mau mulai dengan
+        // menghubungkan Gmail?" (bukti Rams 19:56 WIB) -> Onboarding.
+        let cfg_e = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/onboard-static/thread/new");
+            c.native_first_token_timeout_secs = 10;
+            Arc::new(c)
+        };
+        let (etx, mut erx) = tokio::sync::mpsc::channel::<BrowserEvent>(64);
+        let drain_e = tokio::spawn(async move {
+            let mut deltas = 0usize;
+            while let Some(ev) = erx.recv().await {
+                if matches!(ev, BrowserEvent::Delta(_)) {
+                    deltas += 1;
+                }
+            }
+            deltas
+        });
+        let req_e = BrowserChatRequest {
+            prompt_new: "kamu lagi apa",
+            prompt_continue: None,
+            stored_thread_id: None,
+            page_url: &cfg_e.muse_chat_url,
+            capture_images: false,
+        };
+        let started_e = std::time::Instant::now();
+        let result_e = run_browser_chat(
+            &cfg_e,
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+            &req_e,
+            etx,
+        )
+        .await
+        .expect("run_browser_chat E tidak boleh error");
+        let deltas_e = drain_e.await.expect("drain E");
+        assert_eq!(
+            result_e.outcome,
+            BrowserOutcome::Onboarding,
+            "skenario E harus Onboarding (Q3 any-len), dapat: {:?}",
+            result_e.outcome
+        );
+        assert!(
+            result_e.full_text.is_empty(),
+            "skenario E full_text harus kosong, dapat: {:?}",
+            result_e.full_text
+        );
+        assert_eq!(deltas_e, 0, "skenario E tidak boleh ada delta");
+        assert!(
+            started_e.elapsed() < Duration::from_secs(25),
+            "skenario E harus selesai dalam budget token pertama (10 dtk) + overhead, elapsed: {:?}",
+            started_e.elapsed()
+        );
+
+        // ---- Skenario C (Q4): dialog overlay ditutup + chat [DONE].
+        let cfg_c = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/dialog/thread/new");
+            Arc::new(c)
+        };
+        let client_c = NativeClient::new(pg.pool.clone(), Arc::clone(&cfg_c));
+        let conv_c = crate::models::create_conversation(
+            &pg.pool,
+            None,
+            Some("q1q6-dev-c"),
+            None,
+            "tes dialog",
+            "muse-spark",
+        )
+        .await
+        .expect("buat conversation C");
+        let ctx_c = ChatContext {
+            user_id: None,
+            role: "guest".to_string(),
+            conversation_id: Some(conv_c.id),
+            attempt_id: uuid::Uuid::new_v4(),
+            guest_device_id: Some("q1q6-dev-c".to_string()),
+            ephemeral: false,
+            client_thread_id: None,
+        };
+        let (raw_c, answer_c) = drain_chat(
+            &client_c,
+            &[UpstreamMessage {
+                role: "user".to_string(),
+                content: "siapa kamu?".to_string(),
+            }],
+            &ctx_c,
+        )
+        .await;
+        assert!(
+            raw_c.contains("data: [DONE]"),
+            "skenario C harus [DONE], dapat: {raw_c}"
+        );
+        assert!(
+            answer_c.contains("Halo dari mock!"),
+            "skenario C harus berisi jawaban mock, dapat: {answer_c:?}"
+        );
+        assert!(
+            *mock_state.dialog_closed.lock().await,
+            "skenario C: tombol tutup dialog harus diklik (Q4)"
+        );
+
+        // ---- Skenario D (Q4): kirim tanpa bubble user -> Timeout ~8 dtk.
+        let cfg_d = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url =
+                format!("http://127.0.0.1:{mock_port}/no-user-bubble/thread/new");
+            Arc::new(c)
+        };
+        let (dtx, mut drx) = tokio::sync::mpsc::channel::<BrowserEvent>(64);
+        let drain_d = tokio::spawn(async move {
+            let mut deltas = 0usize;
+            while let Some(ev) = drx.recv().await {
+                if matches!(ev, BrowserEvent::Delta(_)) {
+                    deltas += 1;
+                }
+            }
+            deltas
+        });
+        let req_d = BrowserChatRequest {
+            prompt_new: "halo, jawab singkat",
+            prompt_continue: None,
+            stored_thread_id: None,
+            page_url: &cfg_d.muse_chat_url,
+            capture_images: false,
+        };
+        let started_d = std::time::Instant::now();
+        let result_d = run_browser_chat(
+            &cfg_d,
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+            &req_d,
+            dtx,
+        )
+        .await
+        .expect("run_browser_chat D tidak boleh error");
+        let deltas_d = drain_d.await.expect("drain D");
+        assert_eq!(
+            result_d.outcome,
+            BrowserOutcome::Timeout,
+            "skenario D harus Timeout (bukti server Q4), dapat: {:?}",
+            result_d.outcome
+        );
+        assert!(
+            result_d.full_text.is_empty(),
+            "skenario D full_text harus kosong"
+        );
+        assert_eq!(deltas_d, 0, "skenario D tidak boleh ada delta");
+        assert!(
+            started_d.elapsed() < Duration::from_secs(20),
+            "skenario D harus Timeout di ~8 dtk (Q4), bukan deadline 40 dtk, elapsed: {:?}",
+            started_d.elapsed()
+        );
+        assert_eq!(
+            mock_state.prompts.lock().await.last().map(String::as_str),
+            Some("halo, jawab singkat"),
+            "skenario D: prompt HARUS terkirim (yang hilang adalah bukti servernya)"
+        );
+
+        let _ = std::fs::remove_dir_all(&upload_dir);
+    })
+    .await;
+    assert!(res.is_ok(), "tes Q1–Q6 kehabisan waktu 240 dtk");
+}
+
+/// Log upstream (migrasi 0010, Tugas C): satu chat native yang Done
+/// menulis TEPAT SATU baris `upstream_chat_logs` berisi prompt yang
+/// dikirim + respons yang benar (bukan teks basi / greeting) + outcome
+/// "done" + first_token_ms terisi + conversation + cookie terisi.
+#[tokio::test]
+async fn upstream_log_tertulis_saat_done() {
+    let res = tokio::time::timeout(Duration::from_secs(180), async {
+        let Some(chrome) = detect_chromium_path(None) else {
+            eprintln!("SKIP e2e: Chromium tidak ditemukan");
+            return;
+        };
+        let Some(pg) = TempPg::start().await else {
+            return; // Pesan skip sudah dicetak di start().
+        };
+        // Migrasi 0010 di atas schema.sql (idempotent — jalan 2x).
+        let mig = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations/0010_upstream_chat_logs.sql"),
+        )
+        .expect("baca migrasi 0010");
+        sqlx::raw_sql(&mig)
+            .execute(&pg.pool)
+            .await
+            .expect("migrasi 0010 harus lolos (idempotent di atas schema.sql)");
+        sqlx::raw_sql(&mig)
+            .execute(&pg.pool)
+            .await
+            .expect("migrasi 0010 jalan kedua harus tetap lolos");
+
+        let (mock_port, _mock_state) = start_mock_server().await;
+        let upload_dir =
+            std::env::temp_dir().join(format!("aisenpai-e2e-uplog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&upload_dir);
+        std::fs::create_dir_all(&upload_dir).expect("buat upload dir tes");
+        let cfg = Arc::new(test_config(&pg, mock_port, &chrome, &upload_dir));
+        let key = cfg.cookie_enc_key.expect("COOKIE_ENC_KEY tes harus ada");
+        let cookie_a = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "uplog-A",
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+        )
+        .await;
+        let client = NativeClient::new(pg.pool.clone(), Arc::clone(&cfg));
+        let conv = crate::models::create_conversation(
+            &pg.pool,
+            None,
+            Some("uplog-dev"),
+            None,
+            "tes log upstream",
+            "muse-spark",
+        )
+        .await
+        .expect("buat conversation tes log");
+        let ctx = ChatContext {
+            user_id: None,
+            role: "guest".to_string(),
+            conversation_id: Some(conv.id),
+            attempt_id: uuid::Uuid::new_v4(),
+            guest_device_id: Some("uplog-dev".to_string()),
+            ephemeral: false,
+            client_thread_id: None,
+        };
+        let (raw, answer) = drain_chat(
+            &client,
+            &[UpstreamMessage {
+                role: "user".to_string(),
+                content: "jelaskan fotosintesis dengan bahasa sederhana".to_string(),
+            }],
+            &ctx,
+        )
+        .await;
+        assert!(
+            raw.contains("data: [DONE]"),
+            "chat log harus [DONE], dapat: {raw}"
+        );
+        assert!(
+            answer.contains("Halo dari mock!"),
+            "chat log harus berisi jawaban mock, dapat: {answer:?}"
+        );
+
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM upstream_chat_logs")
+            .fetch_one(&pg.pool)
+            .await
+            .expect("hitung baris log");
+        assert_eq!(n, 1, "tepat satu baris log per attempt Done");
+        let row: (String, String, String, Option<i64>, Option<uuid::Uuid>, Option<uuid::Uuid>) =
+            sqlx::query_as(
+                "SELECT prompt_text, response_text, outcome, first_token_ms, \
+                 conversation_id, cookie_id FROM upstream_chat_logs \
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .fetch_one(&pg.pool)
+            .await
+            .expect("baca baris log");
+        assert_eq!(
+            row.0, "jelaskan fotosintesis dengan bahasa sederhana",
+            "prompt log harus prompt yang dikirim"
+        );
+        assert!(
+            row.1.contains("Halo dari mock!"),
+            "respons log harus berisi jawaban mock, dapat: {:?}",
+            row.1
+        );
+        assert_eq!(row.2, "done", "outcome log harus done");
+        assert!(row.3.is_some(), "first_token_ms harus terisi saat Done");
+        assert_eq!(row.4, Some(conv.id), "conversation log harus conversation tes");
+        assert_eq!(row.5, Some(cookie_a), "cookie log harus cookie attempt");
+
+        let _ = std::fs::remove_dir_all(&upload_dir);
+    })
+    .await;
+    assert!(res.is_ok(), "tes log upstream kehabisan waktu 180 dtk");
 }

@@ -8,9 +8,13 @@
 //   nol-pemakai di `pick_pin_for_new_conversation`: conversation baru
 //   user login free/VIP DAHULUKAN cookie sehat non-tamu yang BELUM
 //   punya assignment DAN nol pinned conversation (sesi tidak campur
-//   aduk: satu cookie = satu pemakai dulu). Bila user masih punya slot
-//   kosong, cookie itu ditambahkan ke set-nya (slot terendah miliknya
-//   yang kosong); bila slot penuh, cukup pin saja tanpa assignment.
+//   aduk: satu cookie = satu pemakai dulu) — TAPI HANYA bila user
+//   masih punya slot kosong. Bila set user SUDAH PENUH, jalur
+//   nol-pemakai DILEWATI sepenuhnya dan pin jatuh ke assigned set-nya
+//   (perbaikan 8 Des 2026: dulu return nol-pemakai tanpa syarat — user
+//   free dengan 1 assignment tetap di-pin ke cookie unassigned ke-2,
+//   terbukti produksi: tuyulgames1001 ter-assign "muse2" tapi chat
+//   bf7c859c di-pin ke "muse 1.1").
 // - Pin per-conversation; fallback BERURUTAN di dalam set (slot 1→5).
 // - "Token habis" = cookie GAGAL/MATI saat dipakai (kuota habis / sesi
 //   mati di browser) — itulah yang memicu fallback. BUKAN dari probe
@@ -159,12 +163,13 @@ pub fn effective_set(assignments: &[AssignmentWithCookie], role: &str) -> Vec<As
 /// — pemanggil menyimpannya lewat `cookies::set_conversation_pin`.
 /// - user login free/VIP: DAHULUKAN cookie sehat non-tamu yang BELUM
 ///   punya assignment DAN nol pinned conversation (sesi tidak campur
-///   aduk). Bila ada: pakai cookie itu; bila user masih punya slot
-///   assignment kosong (existing.len() < target), tambahkan assignment
-///   untuk cookie itu di slot terendah MILIK user ini yang kosong
-///   (tidak pernah merebut slot orang lain); bila slot penuh, cukup pin
-///   saja tanpa assignment. Bila tidak ada cookie nol-pemakai: logika
-///   set tetap lama (cookie aktif least-loaded di antara set efektif).
+///   aduk) — TAPI HANYA bila user masih punya slot assignment kosong
+///   (`existing.len() < target`); cookie itu lalu ditambahkan ke set-nya
+///   di slot terendah MILIK user ini yang kosong (tidak pernah merebut
+///   slot orang lain). Bila set user SUDAH PENUH, jalur nol-pemakai
+///   dilewati sepenuhnya dan pin jatuh ke logika set tetap lama (cookie
+///   aktif least-loaded di antara set efektif) — user free TIDAK PERNAH
+///   memakai cookie ke-2 lewat jalur ini.
 /// - admin: cookie aktif least-loaded di antara SELURUH pool sehat
 ///   (termasuk cookie tamu).
 /// - tamu (user_id None): cookie aktif least-loaded dari pool UNASSIGNED;
@@ -182,14 +187,19 @@ pub async fn pick_pin_for_new_conversation(
                 return Ok(top.into_iter().next().map(|c| c.id));
             }
             // ADR-017 (D): cookie nol-pemakai dulu — sebelum set tetap.
-            let unassigned = cookies::list_unassigned_healthy(pool).await?;
-            for candidate in unassigned {
-                if cookies::count_pinned_conversations(pool, candidate.id).await? != 0 {
-                    continue;
-                }
-                let target = target_set_size(role);
-                let existing = cookies::list_user_assignments(pool, uid).await?;
-                if (existing.len() as i32) < target {
+            // HANYA bila user masih punya slot kosong: bila set sudah
+            // penuh, jalur ini dilewati sepenuhnya (perbaikan 8 Des
+            // 2026 — dulu `return` nol-pemakai tanpa syarat, sehingga
+            // user free dengan 1 assignment tetap di-pin ke cookie
+            // unassigned ke-2 tanpa assignment).
+            let target = target_set_size(role);
+            let existing = cookies::list_user_assignments(pool, uid).await?;
+            if (existing.len() as i32) < target {
+                let unassigned = cookies::list_unassigned_healthy(pool).await?;
+                for candidate in unassigned {
+                    if cookies::count_pinned_conversations(pool, candidate.id).await? != 0 {
+                        continue;
+                    }
                     let used_slots: Vec<i32> =
                         existing.iter().map(|a| a.slot).collect();
                     if let Some(slot) = (1..=VIP_SET_SIZE).find(|s| !used_slots.contains(s)) {
@@ -198,8 +208,8 @@ pub async fn pick_pin_for_new_conversation(
                         let _ = cookies::add_assignment(pool, uid, candidate.id, slot, None)
                             .await;
                     }
+                    return Ok(Some(candidate.id));
                 }
-                return Ok(Some(candidate.id));
             }
             let assignments = ensure_assignments(pool, uid, role).await?;
             let set = effective_set(&assignments, role);
