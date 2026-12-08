@@ -465,6 +465,38 @@ CREATE TABLE IF NOT EXISTS guest_limits (
 --   DELETE FROM guest_limits WHERE window_start < now() - interval '1 day';
 
 -- ---------------------------------------------------------------------------
+-- cookie_guest_seen — jejak ANONIM pemakai cookie (migrasi 0006, chat
+-- tamu ephemeral). HANYA hash SHA-256 device tamu + pertama/terakhir
+-- terlihat + jumlah chat — tanpa IP mentah, email, isi pesan/file/thread.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cookie_guest_seen (
+  cookie_id         UUID NOT NULL REFERENCES upstream_cookies (id) ON DELETE CASCADE,
+  guest_device_hash CHAR(64) NOT NULL,
+  first_seen        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  chat_count        INT NOT NULL DEFAULT 1 CHECK (chat_count >= 1),
+  PRIMARY KEY (cookie_id, guest_device_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_cookie_guest_seen_cookie
+  ON cookie_guest_seen (cookie_id, last_seen DESC);
+
+-- ---------------------------------------------------------------------------
+-- guest_ephemeral_sessions — sesi ephemeral yang sudah memakan 1 jatah
+-- tamu (migrasi 0006). Satu sesi = satu chat; turn lanjutan dalam sesi
+-- yang sama tidak memakan jatah lagi. Hanya metadata jatah, tanpa isi.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS guest_ephemeral_sessions (
+  session_id   TEXT NOT NULL,
+  ip_hash      CHAR(64) NOT NULL,
+  device_id    TEXT NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_guest_ephemeral_sessions_window
+  ON guest_ephemeral_sessions (window_start);
+
+-- ---------------------------------------------------------------------------
 -- webhook_events — idempotensi webhook Tokopay.
 -- event_id = reference + status dari Tokopay (atau trx_id). INSERT dengan
 -- ON CONFLICT DO NOTHING; bila baris sudah ada, webhook itu duplikat —

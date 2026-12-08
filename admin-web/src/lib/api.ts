@@ -328,6 +328,33 @@ export async function fetchCookie(
 	return apiAuth(`/api/admin/cookies/${id}`);
 }
 
+/** Pengguna yang pernah terhubung ke cookie ini (migrasi 0006). */
+export interface CookiePinnedUser {
+	user_id: string;
+	email: string;
+	role: string;
+	pinned_conversations: number;
+	last_used: string;
+}
+
+export interface CookieGuestSeen {
+	/** 12 karakter pertama hash SHA-256 device — hash utuh tidak
+	 *  pernah keluar dari server. */
+	device_hash_prefix: string;
+	first_seen: string;
+	last_seen: string;
+	chat_count: number;
+}
+
+export async function fetchCookieGuestUsers(id: string): Promise<{
+	cookie_id: string;
+	label: string;
+	login_users: CookiePinnedUser[];
+	guest_seen: CookieGuestSeen[];
+}> {
+	return apiAuth(`/api/admin/cookies/${id}/guest-users`);
+}
+
 export async function patchCookie(
 	id: string,
 	body: { label?: string; is_guest?: boolean }

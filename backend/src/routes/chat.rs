@@ -64,6 +64,17 @@ pub struct ChatRequest {
     /// jalur media (v1). Kosong -> "id".
     #[serde(default)]
     pub locale: Option<String>,
+    /// Sesi ephemeral tamu (migrasi 0006): id acak dari frontend, SATU
+    /// sesi = SATU chat tamu. Server memakai ini untuk jatah: sesi
+    /// yang sudah dikenal di jendela 30 menit tidak memakan jatah lagi
+    /// walau chat berlanjut puluhan turn. Login: diabaikan.
+    #[serde(default)]
+    pub ephemeral_session_id: Option<String>,
+    /// Id thread muse.ai yang dipegang CLIENT tamu (mode native) untuk
+    /// melanjutkan thread dalam satu sesi. Server memakainya apa adanya
+    /// dan TIDAK PERNAH menulisnya ke DB. Login: diabaikan.
+    #[serde(default)]
+    pub upstream_thread_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -86,6 +97,17 @@ fn conversation_response(c: &models::Conversation) -> ConversationResponse {
         model_slug: c.model_slug.clone(),
         created_at: c.created_at.to_rfc3339(),
         updated_at: c.updated_at.to_rfc3339(),
+    }
+}
+
+/// Data event SSE `meta` pertama: id conversation (login) atau
+/// `{"conversation_id":null,"ephemeral":true}` (tamu ephemeral —
+/// tidak ada conversation di DB; client tidak boleh memakai id ini
+/// untuk resume).
+fn meta_event_data(conversation_id: Option<Uuid>, ephemeral: bool) -> String {
+    match conversation_id {
+        Some(id) => format!("{{\"conversation_id\":\"{id}\"}}"),
+        None => format!("{{\"conversation_id\":null,\"ephemeral\":{ephemeral}}}"),
     }
 }
 
@@ -171,7 +193,11 @@ pub async fn chat(
         )));
     }
 
-    // 2. Validasi pesan masuk: tidak kosong, role system/user saja.
+    // 2. Validasi pesan masuk: tidak kosong, role system/user saja
+    //    (tamu ephemeral BOLEH mengirim role "assistant" — itu riwayat
+    //    chat yang dipegang client, karena server tidak menyimpan
+    //    riwayat tamu sama sekali; login tetap system/user saja karena
+    //    riwayatnya dibaca server dari DB).
     //    Pesan user TERAKHIR boleh kosong bila ada lampiran (kirim foto
     //    saja tanpa teks); pesan lain tetap wajib berisi teks. Tanpa
     //    pesan user sama sekali, lampiran tidak punya tempat dikaitkan.
@@ -180,13 +206,24 @@ pub async fn chat(
             "messages tidak boleh kosong".to_string(),
         ));
     }
+    let is_guest_caller = matches!(caller, Caller::Guest { .. });
+    if is_guest_caller && !req.messages.iter().any(|m| m.role == "user") {
+        return Err(AppError::BadRequest(
+            "chat tamu butuh minimal satu pesan user".to_string(),
+        ));
+    }
     if !req.attachments.is_empty() && !req.messages.iter().any(|m| m.role == "user") {
         return Err(AppError::BadRequest(
             "lampiran butuh pesan user".to_string(),
         ));
     }
     for (i, m) in req.messages.iter().enumerate() {
-        if m.role != "system" && m.role != "user" {
+        let role_ok = if is_guest_caller {
+            m.role == "system" || m.role == "user" || m.role == "assistant"
+        } else {
+            m.role == "system" || m.role == "user"
+        };
+        if !role_ok {
             return Err(AppError::BadRequest(format!(
                 "role {} tidak boleh dikirim client",
                 m.role
@@ -204,6 +241,16 @@ pub async fn chat(
     // 2b. Lampiran (bila ada): maks 5, harus milik pemanggil + belum
     //     dipakai di pesan lain. Validasi DI SINI (sebelum conversation
     //     dibuat) supaya id tidak valid tidak membuat conversation kosong.
+    //     TAMU EPHEMERAL (migrasi 0006): lampiran DITOLAK — upload tamu
+    //     adalah dua langkah (POST /api/uploads dulu, baru dikaitkan),
+    //     jadi file tamu pasti menetap di disk/DB sebelum chat; satu-satunya
+    //     jaminan "tamu tidak menyimpan apa pun" adalah menolaknya di
+    //     depan, dengan error yang jelas.
+    if is_guest_caller && !req.attachments.is_empty() {
+        return Err(AppError::BadRequest(
+            "lampiran tidak tersedia untuk tamu (mode ephemeral): chat tamu tidak menyimpan file — login untuk mengirim lampiran".to_string(),
+        ));
+    }
     let mut attachment_rows: Vec<models::UploadRow> = Vec::new();
     if !req.attachments.is_empty() {
         if req.attachments.len() > up::MAX_ATTACHMENTS_PER_MESSAGE {
@@ -245,70 +292,88 @@ pub async fn chat(
     }
 
     // 4. Conversation: lanjutkan yang ada (cek kepemilikan) atau buat baru.
-    //    Tamu: pembuatan conversation baru memakan 1 jatah (5/30 mnt).
-    let conversation: models::Conversation;
+    //    TAMU EPHEMERAL (migrasi 0006): TIDAK ADA conversation di DB.
+    //    `conversation_id` dari client DITOLAK dengan jelas (client lama
+    //    yang masih mengirimnya akan 400, bukan diam-diam kehilangan
+    //    riwayat). Jatah tamu (5/30 mnt) dimakan di sini: satu sesi
+    //    ephemeral = satu chat baru; turn lanjutan dalam sesi yang sama
+    //    tidak memakan jatah lagi (lihat services/guest.rs). Tanpa
+    //    `ephemeral_session_id` yang valid, tiap request dianggap chat
+    //    baru (jatah dimakan tiap turn — client baru selalu mengirimnya).
+    let conversation: Option<models::Conversation>;
     let user_id: Option<Uuid>;
     match &caller {
         Caller::User { user, .. } => {
             user_id = Some(user.id);
             match req.conversation_id {
                 Some(id) => {
-                    conversation = models::find_conversation_for_user(&state.pool, id, user.id)
-                        .await?
-                        .ok_or_else(|| {
-                            AppError::NotFound("conversation tidak ditemukan".to_string())
-                        })?;
+                    conversation = Some(
+                        models::find_conversation_for_user(&state.pool, id, user.id)
+                            .await?
+                            .ok_or_else(|| {
+                                AppError::NotFound("conversation tidak ditemukan".to_string())
+                            })?,
+                    );
                 }
                 None => {
                     let title = default_title(&req.messages);
-                    conversation = models::create_conversation(
-                        &state.pool,
-                        Some(user.id),
-                        None,
-                        None,
-                        &title,
-                        &req.model,
-                    )
-                    .await?;
+                    conversation = Some(
+                        models::create_conversation(
+                            &state.pool,
+                            Some(user.id),
+                            None,
+                            None,
+                            &title,
+                            &req.model,
+                        )
+                        .await?,
+                    );
                 }
             }
         }
         Caller::Guest { device_id, ip_hash } => {
             user_id = None;
-            match req.conversation_id {
-                Some(id) => {
-                    conversation = models::find_conversation_for_guest(&state.pool, id, device_id)
-                        .await?
-                        .ok_or_else(|| {
-                            AppError::NotFound("conversation tidak ditemukan".to_string())
-                        })?;
+            conversation = None;
+            if req.conversation_id.is_some() {
+                return Err(AppError::BadRequest(
+                    "chat tamu bersifat ephemeral: conversation_id tidak dipakai lagi — kirim seluruh riwayat di `messages`; login bila ingin riwayat tersimpan".to_string(),
+                ));
+            }
+            let session = req
+                .ephemeral_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| guest_svc::valid_session_id(s));
+            let mut tx = state.pool.begin().await?;
+            match session {
+                Some(s) => {
+                    guest_svc::consume_guest_ephemeral_chat(&mut tx, ip_hash, device_id, s)
+                        .await?;
                 }
                 None => {
-                    let title = default_title(&req.messages);
-                    let mut tx = state.pool.begin().await?;
                     guest_svc::consume_guest_chat(&mut tx, ip_hash, device_id).await?;
-                    let created = sqlx::query_as::<_, models::Conversation>(
-                        "INSERT INTO conversations (user_id, guest_device_id, guest_ip_hash, title, model_slug) \
-                         VALUES (NULL, $1, $2, $3, $4) \
-                         RETURNING id, user_id, title, model_slug, created_at, updated_at",
-                    )
-                    .bind(device_id)
-                    .bind(ip_hash)
-                    .bind(&title)
-                    .bind(&req.model)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    tx.commit().await?;
-                    conversation = created;
                 }
             }
+            tx.commit().await?;
         }
     }
+    // Helper: id conversation login (None = tamu ephemeral).
+    let conversation_id = conversation.as_ref().map(|c| c.id);
 
     // 5. Batas jumlah pesan per conversation (free: 50).
-    let history = models::list_messages(&state.pool, conversation.id).await?;
+    //    Tamu ephemeral: tidak ada history di DB — batas dihitung dari
+    //    `messages` yang dikirim client (seluruh riwayat sesi itu).
+    let history: Vec<models::Message> = match conversation_id {
+        Some(cid) => models::list_messages(&state.pool, cid).await?,
+        None => Vec::new(),
+    };
     if let Some(max) = max_msgs {
-        if history.len() as i32 + req.messages.len() as i32 > max {
+        let total = if is_guest_caller {
+            req.messages.len() as i32
+        } else {
+            history.len() as i32 + req.messages.len() as i32
+        };
+        if total > max {
             return Err(AppError::BadRequest(format!(
                 "conversation sudah mencapai batas {max} pesan untuk paket ini"
             )));
@@ -316,6 +381,9 @@ pub async fn chat(
     }
 
     // 6. Susun pesan untuk upstream (history + pesan baru) + estimasi token.
+    //    Tamu ephemeral: upstream_messages = `messages` client apa adanya
+    //    (riwayat dipegang client, BUKAN dibaca dari DB). Login: history
+    //    DB + pesan baru, seperti sebelumnya.
     //    Lampiran TIDAK BISA dilihat AI (upstream text-only) — yang dikirim
     //    hanyalah baris deskriptor (nama + jenis + ukuran) yang ditempel ke
     //    isi pesan, supaya AI bisa mengakui file itu ada. Isi yang TERSIMPAN
@@ -323,29 +391,44 @@ pub async fn chat(
     //    ulang tiap kali dari lampiran pesan itu.
     let history_ids: Vec<Uuid> = history.iter().map(|m| m.id).collect();
     let history_atts = models::list_attachments_for_messages(&state.pool, &history_ids).await?;
-    let mut upstream_messages: Vec<upstream::UpstreamMessage> = history
-        .iter()
-        .map(|m| upstream::UpstreamMessage {
-            role: m.role.clone(),
-            content: match history_atts.get(&m.id) {
-                Some(list) if !list.is_empty() => {
-                    up::with_descriptors(&m.content, &triples_from_metas(list))
-                }
-                _ => m.content.clone(),
-            },
-        })
-        .collect();
+    let mut upstream_messages: Vec<upstream::UpstreamMessage> = if is_guest_caller {
+        req.messages
+            .iter()
+            .map(|m| upstream::UpstreamMessage {
+                role: m.role.clone(),
+                content: m.content.clone(),
+            })
+            .collect()
+    } else {
+        history
+            .iter()
+            .map(|m| upstream::UpstreamMessage {
+                role: m.role.clone(),
+                content: match history_atts.get(&m.id) {
+                    Some(list) if !list.is_empty() => {
+                        up::with_descriptors(&m.content, &triples_from_metas(list))
+                    }
+                    _ => m.content.clone(),
+                },
+            })
+            .collect()
+    };
     let last_user_idx = req.messages.iter().rposition(|m| m.role == "user");
-    for (i, m) in req.messages.iter().enumerate() {
-        let content = if Some(i) == last_user_idx && !attachment_rows.is_empty() {
-            up::with_descriptors(&m.content, &triples_from_rows(&attachment_rows))
-        } else {
-            m.content.clone()
-        };
-        upstream_messages.push(upstream::UpstreamMessage {
-            role: m.role.clone(),
-            content,
-        });
+    // Login saja: tempel pesan baru (dengan deskriptor lampiran) ke
+    // history DB. Tamu: pesan baru SUDAH ada di upstream_messages di
+    // atas (dari `messages` client) — jangan ditambah dua kali.
+    if !is_guest_caller {
+        for (i, m) in req.messages.iter().enumerate() {
+            let content = if Some(i) == last_user_idx && !attachment_rows.is_empty() {
+                up::with_descriptors(&m.content, &triples_from_rows(&attachment_rows))
+            } else {
+                m.content.clone()
+            };
+            upstream_messages.push(upstream::UpstreamMessage {
+                role: m.role.clone(),
+                content,
+            });
+        }
     }
     let prompt_estimate: i64 = upstream_messages
         .iter()
@@ -358,15 +441,17 @@ pub async fn chat(
     }
 
     // 8. Simpan pesan user ke DB (dalam satu transaksi) + kaitkan lampiran
-    //    ke pesan user TERAKHIR.
-    {
+    //    ke pesan user TERAKHIR. LOGIN SAJA — tamu ephemeral tidak
+    //    menyimpan apa pun (migrasi 0006): pesan user hanya diteruskan
+    //    ke upstream dari `req.messages`.
+    if !is_guest_caller {
         let mut tx = state.pool.begin().await?;
         let mut last_user_message_id: Option<Uuid> = None;
         for (i, m) in req.messages.iter().enumerate() {
             let est = tokens::estimate_tokens(&m.content);
             let mid = models::insert_message(
                 &mut tx,
-                conversation.id,
+                conversation_id.expect("login selalu punya conversation"),
                 &m.role,
                 &m.content,
                 &req.model,
@@ -385,25 +470,43 @@ pub async fn chat(
     }
 
     // Konteks pemanggil untuk client native (alokasi cookie, §5 desain).
-    // Path muse2api mengabaikannya.
+    // Path muse2api mengabaikannya. Tamu ephemeral: conversation_id
+    // None (tidak ada baris DB), thread upstream dari client bila ada.
+    let client_thread_id = if is_guest_caller {
+        req.upstream_thread_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
     let ctx = upstream::ChatContext {
         user_id,
         role: match &caller {
             Caller::User { user, .. } => user.role.clone(),
             Caller::Guest { .. } => "guest".to_string(),
         },
-        conversation_id: Some(conversation.id),
+        conversation_id,
         // Id unik per request (kunci gambar balasan native, D14).
         attempt_id: Uuid::new_v4(),
         guest_device_id: match &caller {
             Caller::User { .. } => None,
             Caller::Guest { device_id, .. } => Some(device_id.clone()),
         },
+        ephemeral: is_guest_caller,
+        client_thread_id,
     };
 
     let save_ctx = Arc::new(SaveContext {
         pool: state.pool.clone(),
-        conversation_id: conversation.id,
+        conversation_id,
+        ephemeral: is_guest_caller,
         user_id,
         model_slug: req.model.clone(),
         prompt_tokens: prompt_estimate,
@@ -417,6 +520,10 @@ pub async fn chat(
     //     (limit pesan, jatah tamu, kuota mingguan) sudah jalan sebelum
     //     generate. Mode native: media_client None -> jatuh ke chat teks
     //     biasa (task API media hanya ada di muse2api).
+    //     TAMU EPHEMERAL: jalur media DILEWATI — hasil generate disimpan
+    //     sebagai upload (file + baris DB), dan itu dilarang untuk tamu
+    //     (migrasi 0006). Tamu yang minta gambar/video mendapat jawaban
+    //     TEKS biasa (bukan gambar).
     let locale = req.locale.clone().unwrap_or_else(|| "id".to_string());
     let last_user_text = req
         .messages
@@ -426,7 +533,8 @@ pub async fn chat(
         .map(|m| m.content.clone());
     let intent = last_user_text
         .as_deref()
-        .and_then(|t| media_intent::detect_media_intent(t, !req.attachments.is_empty()));
+        .and_then(|t| media_intent::detect_media_intent(t, !req.attachments.is_empty()))
+        .filter(|_| !is_guest_caller);
     if let Some(intent) = intent {
         if let Some(media) = state.upstream.media_client(state.config.upload_dir.clone()) {
             return media_chat_response(&save_ctx, &ctx, &media, &intent, &locale, req.stream)
@@ -478,10 +586,21 @@ pub async fn chat(
         let mut out = value.clone();
         if let Some(obj) = out.as_object_mut() {
             obj.insert("usage".to_string(), usage);
+            // Tamu ephemeral: conversation_id null (tidak ada baris DB).
+            // Thread upstream (mode native) dikembalikan supaya client
+            // memegangnya untuk turn berikutnya — bukan dari DB.
             obj.insert(
                 "conversation_id".to_string(),
-                json!(conversation.id.to_string()),
+                match conversation_id {
+                    Some(id) => json!(id.to_string()),
+                    None => serde_json::Value::Null,
+                },
             );
+            if is_guest_caller {
+                if let Some(tid) = state.upstream.take_thread_id(ctx.attempt_id).await {
+                    obj.insert("upstream_thread_id".to_string(), json!(tid));
+                }
+            }
         }
         Ok(Json(out).into_response())
     }
@@ -533,7 +652,10 @@ fn default_title(messages: &[IncomingMessage]) -> String {
 
 struct SaveContext {
     pool: sqlx::PgPool,
-    conversation_id: Uuid,
+    /// None = tamu ephemeral (tidak ada conversation di DB).
+    conversation_id: Option<Uuid>,
+    /// Tamu ephemeral: jawaban asisten TIDAK disimpan (migrasi 0006).
+    ephemeral: bool,
     user_id: Option<Uuid>,
     model_slug: String,
     prompt_tokens: i64,
@@ -551,10 +673,18 @@ async fn save_assistant_message(
     if content.is_empty() {
         return Ok(None); // tidak ada jawaban -> tidak ada yang disimpan
     }
+    // Tamu ephemeral: jawaban HANYA di-stream ke client, tidak pernah
+    // ditulis ke DB (migrasi 0006).
+    if ctx.ephemeral {
+        return Ok(None);
+    }
+    let conversation_id = ctx
+        .conversation_id
+        .expect("non-ephemeral selalu punya conversation");
     let mut tx = ctx.pool.begin().await?;
     let id = models::insert_message(
         &mut tx,
-        ctx.conversation_id,
+        conversation_id,
         "assistant",
         content,
         &ctx.model_slug,
@@ -668,10 +798,11 @@ async fn media_chat_response(
     tokio::spawn(async move {
         // Event pertama: id conversation (sama seperti stream teks).
         if tx
-            .send(Event::default().event("meta").data(format!(
-                "{{\"conversation_id\":\"{}\"}}",
-                save_ctx2.conversation_id
-            )))
+            .send(
+                Event::default()
+                    .event("meta")
+                    .data(meta_event_data(save_ctx2.conversation_id, save_ctx2.ephemeral)),
+            )
             .await
             .is_err()
         {
@@ -845,7 +976,9 @@ async fn media_chat_once(
     });
     Ok(Json(json!({
         "choices": [{ "message": { "role": "assistant", "content": text } }],
-        "conversation_id": save_ctx.conversation_id.to_string(),
+        // Jalur media hanya untuk login (tamu ephemeral dilewati di
+        // chat()) — conversation selalu Some di sini.
+        "conversation_id": save_ctx.conversation_id.map(|id| id.to_string()),
         "attachments": attachments,
         "usage": usage,
     }))
@@ -871,11 +1004,13 @@ async fn stream_chat_response(
     tokio::spawn(async move {
         // Event pertama: id conversation — client butuh ini untuk chat
         // lanjutan, karena SSE tidak punya body JSON seperti non-stream.
+        // Tamu ephemeral: conversation_id null + flag ephemeral.
         if tx
-            .send(Event::default().event("meta").data(format!(
-                "{{\"conversation_id\":\"{}\"}}",
-                save_ctx2.conversation_id
-            )))
+            .send(
+                Event::default()
+                    .event("meta")
+                    .data(meta_event_data(save_ctx2.conversation_id, save_ctx2.ephemeral)),
+            )
             .await
             .is_err()
         {
@@ -953,13 +1088,13 @@ pub async fn list_conversations(
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
     let caller = resolve_caller(&state, &headers, connect_ip, false).await?;
+    // Tamu ephemeral (migrasi 0006): tidak ada conversation yang
+    // tersimpan — daftar selalu kosong (bukan error).
     let list = match caller {
         Caller::User { user, .. } => {
             models::list_conversations_for_user(&state.pool, user.id).await?
         }
-        Caller::Guest { device_id, .. } => {
-            models::list_conversations_for_guest(&state.pool, &device_id).await?
-        }
+        Caller::Guest { .. } => Vec::new(),
     };
     let data: Vec<ConversationResponse> = list.iter().map(conversation_response).collect();
     Ok(Json(json!({ "data": data })))
@@ -973,13 +1108,18 @@ pub async fn get_conversation(
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
     let caller = resolve_caller(&state, &headers, connect_ip, false).await?;
+    // Tamu ephemeral (migrasi 0006): tidak ada conversation yang bisa
+    // dimuat — selalu 404 (riwayat tamu hanya ada di client).
+    if matches!(caller, Caller::Guest { .. }) {
+        return Err(AppError::NotFound(
+            "conversation tidak ditemukan (chat tamu bersifat ephemeral dan tidak tersimpan)".to_string(),
+        ));
+    }
     let conversation = match &caller {
         Caller::User { user, .. } => {
             models::find_conversation_for_user(&state.pool, id, user.id).await?
         }
-        Caller::Guest { device_id, .. } => {
-            models::find_conversation_for_guest(&state.pool, id, device_id).await?
-        }
+        Caller::Guest { .. } => None,
     }
     .ok_or_else(|| AppError::NotFound("conversation tidak ditemukan".to_string()))?;
     let messages = models::list_messages(&state.pool, id).await?;
@@ -1021,13 +1161,17 @@ pub async fn delete_conversation(
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
     let caller = resolve_caller(&state, &headers, connect_ip, true).await?;
+    // Tamu ephemeral (migrasi 0006): tidak ada yang bisa dihapus.
+    if matches!(caller, Caller::Guest { .. }) {
+        return Err(AppError::NotFound(
+            "conversation tidak ditemukan".to_string(),
+        ));
+    }
     let deleted = match &caller {
         Caller::User { user, .. } => {
             models::soft_delete_conversation(&state.pool, id, Some(user.id), None).await?
         }
-        Caller::Guest { device_id, .. } => {
-            models::soft_delete_conversation(&state.pool, id, None, Some(device_id)).await?
-        }
+        Caller::Guest { .. } => false,
     };
     if !deleted {
         return Err(AppError::NotFound(

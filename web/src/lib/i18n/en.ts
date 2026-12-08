@@ -121,6 +121,9 @@ export const en: Dict = {
 		deleteError: 'Failed to delete the chat.',
 		freeLimitError: 'Free messages are limited to 4,000 characters. Upgrade to VIP for longer messages.',
 		rateLimitHint: ' — log in for a 50M weekly token limit, or upgrade to VIP.',
+		guestEphemeralNotice:
+			'Guest mode: chats are not saved — history disappears on refresh. Log in to save chats.',
+		guestNoAttachments: 'Attachments are not available for guests — log in to send attachments.',
 		streamUnavailable: 'Streaming is not available in this browser.',
 		modelLabel: 'Model',
 		deleteChat: 'Delete chat',

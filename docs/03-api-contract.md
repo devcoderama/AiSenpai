@@ -103,6 +103,12 @@ Bearer <jwt>` ATAU cookie `aisenpai_access` + `X-Device-Id:
 guest_ip_hash=NULL WHERE guest_device_id=? AND user_id IS NULL`.
 Response: `{"migrated_conversations": 3}`.
 
+> **EPHEMERAL (migrasi 0006, 8 Des 2026):** chat tamu baru TIDAK
+> lagi tersimpan di server, jadi tidak ada yang dipindah — endpoint
+> ini selalu mengembalikan `{"migrated_conversations": 0}` untuk
+> tamu ephemeral. Endpoint tetap ada untuk percakapan tamu LAMA
+> (sebelum migrasi 0006) yang belum ter-purge.
+
 ## 2. Chat (login / tamu) — `/api/chat`
 
 > ✅ TERIMPLEMENTASI (Modul 3, 8 Des 01:18 WIB, dites live lawan
@@ -120,6 +126,9 @@ Request:
 ```
 - `messages` di sini hanya pesan BARU (bukan seluruh riwayat) —
   riwayat diambil server dari `messages` berdasarkan `conversation_id`.
+  **KECUALI tamu ephemeral (migrasi 0006):** tamu mengirim SELURUH
+  riwayat tiap turn (user + assistant) di `messages`, server tidak
+  membaca/menyimpan apa pun dari DB.
 - Batas panjang (dari tabel `plans`): free max 4.000 karakter per
   pesan + max 50 pesan per conversation (lebih dari itu → `400`
   dengan pesan jelas). VIP/admin tanpa batas di sisi kita — batasnya
@@ -131,6 +140,33 @@ Request:
   terlalu panjang (free), `401` belum login dan bukan tamu,
   `429` kuota mingguan habis (login) atau jatah tamu habis (5/30 mnt),
   `502` upstream gagal.
+- **Tamu ephemeral (migrasi 0006, 8 Des 2026)** — chat tamu TIDAK
+  PERNAH menyimpan isi apa pun di server:
+  - Request tamu: `"conversation_id": null` (diisi → `400`),
+    `"ephemeral_session_id": "guest-<uuid>"` (satu id per chat tamu;
+    turn lanjutan dalam sesi yang sama tidak memakan jatah baru),
+    `"upstream_thread_id"` opsional (thread native dari turn
+    sebelumnya, dikirim client; server TIDAK menulisnya ke DB).
+  - Server TIDAK membuat baris `conversations`, TIDAK menyimpan
+    pesan user/asisten, TIDAK menyimpan pin cookie/thread, TIDAK
+    menyimpan lampiran/media hasil generate. Respons non-stream:
+    `"conversation_id": null`; stream: event `meta`
+    `{"conversation_id":null,"ephemeral":true}` + event `thread`
+    `{"upstream_thread_id":"..."}` (mode native) untuk turn berikut.
+  - Jatah tetap: 5 chat baru / 30 mnt per `(ip_hash, device_id)`;
+    tanpa `ephemeral_session_id` yang dikenal, tiap request dihitung
+    chat baru. Batas 4.000 karakter/pesan tetap berlaku.
+  - `GET /api/conversations` (tamu) → `{"data":[]}`;
+    `GET`/`DELETE /api/conversations/:id` (tamu) → `404`.
+    Refresh browser = chat tamu hilang (riwayat hanya di client).
+  - Lampiran tamu DITOLAK: `POST /api/uploads` (tamu) → `400`,
+    `POST /api/chat` dengan `attachments` (tamu) → `400`.
+    Media generate untuk tamu dilewati (chat teks biasa).
+  - Yang MASIH tersimpan untuk tamu: jatah di `guest_limits`,
+    penanda sesi di `guest_ephemeral_sessions`, dan SATU baris
+    anonim per (cookie, hash device) di `cookie_guest_seen` bila chat
+    native memakai cookie (lihat § "Cookie — pengguna yang pernah
+    terhubung"). Tanpa IP/email/isi pesan/file/thread.
 - **Lampiran (`attachments`)**: request boleh menyertakan
   `"attachments": ["<uuid-upload>", ...]` (maks 5, ID dari
   `POST /api/uploads`). Lampiran dikaitkan ke pesan user TERAKHIR
@@ -264,7 +300,10 @@ Request:
 **`POST /api/uploads`** — `multipart/form-data`, satu file per
 request (field `file`). Auth sama seperti chat: JWT cookie/Bearer
 ATAU tamu via `X-Device-Id` (mutasi via cookie wajib lolos cek CSRF).
-Response `201`:
+**Tamu ephemeral (migrasi 0006): upload tamu DITOLAK `400`** —
+upload dua langkah (file ditulis dulu, baru dikaitkan saat chat)
+tidak mungkin tanpa menyimpan file tamu di disk/DB.
+Response `201` (login saja):
 ```json
 {"id": "uuid", "filename": "kucing.jpg", "mime": "image/jpeg",
  "size": 1234567, "kind": "image", "url": "/api/uploads/<uuid>"}
@@ -438,6 +477,16 @@ status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
   /api/admin/cookies/:id/test-chat` — uji chat penuh via browser
   (body `{prompt?}`, maks 60 dtk; respons `{ok, first_token_ms,
   snippet, detail}`).
+  **Pengguna yang pernah terhubung (migrasi 0006, 8 Des 2026):**
+  `GET /api/admin/cookies/:id/guest-users` — respons
+  `{"cookie_id","label","login_users":[{"user_id","email","role",
+  "pinned_conversations","last_used"}],"guest_seen":[{"device_hash_prefix",
+  "first_seen","last_seen","chat_count"}]}`. `login_users` = user
+  login yang conversation-nya pernah pin ke cookie ini (bukan
+  assignment — tampil juga bila assignment sudah dilepas);
+  `guest_seen` = tamu anonim dari `cookie_guest_seen` (hash device
+  dipotong 12 karakter; tanpa email/IP/isi). Hanya terisi dari chat
+  mode native — mode muse2api tidak memakai cookie.
   Auto-rotasi + pengingat expiry (8 Des ~08:30 WIB, lokal saja,
   §16 docs/06): respons cookie (daftar + detail) kini membawa
   `expires_soon: boolean` (sisa umur < 6 jam) dan

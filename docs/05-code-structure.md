@@ -178,14 +178,28 @@ Catatan belajar Rust (buat Rams):
    yang sama. Kalau upstream gagal di tengah, jangan tambah kuota
    untuk jawaban yang tidak lengkap.
 
-### 3.2 Chat tamu — `POST /api/chat` tanpa JWT
+### 3.2 Chat tamu ephemeral — `POST /api/chat` tanpa JWT (migrasi 0006, 8 Des 2026)
 1. Middleware guest: baca `X-Device-Id` + IP -> `ip_hash` (SHA-256).
-2. `services/guest.rs`: bulatkan waktu ke jendela 30 menit, kunci
-   baris `guest_limits`, tolak 429 bila `chat_count` sudah 5.
-   Increment di transaksi yang sama dengan pembuatan conversation.
-3. Conversation dibuat dengan `user_id=NULL`,
-   `guest_device_id` + `guest_ip_hash` terisi. History tamu hanya
-   bisa dibuka dari device yang sama (device_id cocok).
+2. `services/guest.rs`: bulatkan waktu ke jendela 30 menit.
+   `consume_guest_ephemeral_chat()`: bila `ephemeral_session_id`
+   sudah dikenal dalam jendela ini, turn lanjutan TIDAK memakan
+   jatah; bila baru, `consume_guest_chat()` mengunci baris
+   `guest_limits`, tolak 429 bila `chat_count` sudah 5. Tanpa id
+   sesi yang dikenal, tiap request dihitung chat baru.
+3. Tamu TIDAK membuat baris `conversations`, TIDAK `insert_message`,
+   TIDAK menyimpan jawaban. History disusun dari `req.messages`
+   (client-held, boleh role `assistant`); `conversation_id` di
+   request tamu ditolak 400. Pin cookie + thread upstream TIDAK
+   ditulis ke DB — thread hanya in-memory (`NativeClient.thread_ids`)
+   dan dikirim ke client (`event: thread` / JSON `upstream_thread_id`)
+   untuk dilanjutkan di turn berikut. Lampiran tamu ditolak 400
+   (upload + chat); media generate dilewati untuk tamu.
+4. Satu-satunya catatan tamu: `guest_limits` (jatah),
+   `guest_ephemeral_sessions` (penanda sesi/jatah), dan
+   `cookie_guest_seen` (upsert anonim per cookie+hash device, hanya
+   mode native, saat chat `Done`). `GET /api/conversations` tamu
+   → `[]`; `GET`/`DELETE /api/conversations/:id` tamu → 404;
+   `migrate-guest` → 0.
 
 ### 3.3 Login email + OTP — `POST /api/auth/email/start` + `/finish`
 1. Start: buat kode 6 digit acak, simpan HANYA `code_hash`
@@ -921,6 +935,11 @@ Modul 10 Fase 2 (client native).
     — mock API + dev server lokal): popover 3 pilihan, chip
     pratinjau foto (thumbnail termuat), tombol kirim aktif dengan
     lampiran saja, gambar tampil di bubble, mock menerima
+    — CATATAN (migrasi 0006, 8 Des 2026): tes e2e tamu itu
+    DIGANTI `uploads_e2e_guest_ephemeral` — upload tamu kini 400,
+    chat tamu + lampiran 400, chat teks tamu 200 tanpa simpan
+    (conversation_id null, daftar kosong, GET 404, jatah tetap 1
+    untuk 2 turn satu sesi). Alur lampiran LOGIN tidak berubah.
     attachments=[upl-1], balasan asisten muncul, lightbox buka
     (gambar termuat) + tutup dengan Escape, reload menampilkan
     gambar + video inline + kartu file (pesan tanpa teks hanya
@@ -1287,6 +1306,35 @@ Modul 10 Fase 2 (client native).
     lolos. Belum di-push; verifikasi live (tampilan di /pengaturan)
     menunggu deploy.
 
+32. **Guest ephemeral penuh (8 Des ~16:24 WIB, keputusan Rams —
+    "Gas ephemeral penuh: tanpa simpan isi tamu").** Migrasi 0006:
+    purge data tamu lama (`messages`/`conversations`/`uploads`
+    `user_id IS NULL`) + tabel baru `cookie_guest_seen`
+    (cookie_id, guest_device_hash CHAR(64) SHA-256, first/last_seen,
+    chat_count) dan `guest_ephemeral_sessions` (session_id,
+    ip_hash, device_id, window_start) — total tabel 19 → 21.
+    Backend: `routes/chat.rs` (tamu tanpa conversation/pesan,
+    history dari `req.messages`, jatah per sesi, `conversation_id`
+    tamu 400, lampiran 400, media dilewati, thread in-memory +
+    event `thread`), `routes/uploads.rs` (upload tamu 400),
+    `routes/admin.rs` + `GET /api/admin/cookies/:id/guest-users`
+    (user login pin + tamu anonim), `services/native/client.rs`
+    (pin/thread tanpa DB untuk tamu, `record_guest_seen` saat
+    `Done`), `models/cookies.rs` (`record_guest_seen`,
+    `list_cookie_guest_seen`, `list_cookie_pinned_users`;
+    helper tamu `find/list_conversations_for_guest` DIHAPUS).
+    Frontend web: `ChatRoom.svelte` (history di state sesi,
+    `ephemeralSessionId` + `guestThreadId`, notice tamu, lampiran
+    diblokir di UI, `/chat/:id` tamu → `/chat`), `api.ts`
+    (`newEphemeralSessionId`, `onThreadId`); admin-web: seksi
+    "Pengguna yang pernah terhubung" di detail cookie + i18n 6
+    bahasa. Konsekuensi: refresh = chat tamu hilang, migrate-guest
+    = 0, tanpa lampiran/media untuk tamu. Verifikasi: `cargo check`
+    0/0, `cargo test` 120/120 (termasuk e2e baru
+    `uploads_e2e_guest_ephemeral`), web + admin-web check/build
+    lolos. Belum di-push/deploy; deploy butuh jalankan migrasi 0006
+    + hapus file upload tamu yatim di `UPLOAD_DIR`.
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
@@ -1296,7 +1344,11 @@ Modul 10 Fase 2 (client native).
 - Domain API `aisenpai2api.app-premium.my.id`, web `app-premium.my.id`.
 - Batas panjang chat: free 4.000 karakter/pesan + 50 pesan/conversation,
   VIP tanpa batas di sisi kita (hanya batas upstream).
-- History tamu BOLEH pindah ke akun login (`POST /api/auth/migrate-guest`).
+- History tamu BOLEH pindah ke akun login (`POST /api/auth/migrate-guest`)
+  — BERUBAH 8 Des 2026 (migrasi 0006, keputusan Rams): chat tamu
+  baru bersifat ephemeral dan tidak tersimpan, jadi migrate-guest
+  mengembalikan 0; hanya percakapan tamu LAMA (sebelum 0006) yang
+  masih bisa dipindah.
 
 ## 7. Yang masih bisa berubah nanti
 

@@ -121,6 +121,9 @@ export const id = {
 		deleteError: 'Gagal menghapus chat.',
 		freeLimitError: 'Pesan free maks 4.000 karakter. Upgrade VIP untuk pesan lebih panjang.',
 		rateLimitHint: ' — login untuk limit mingguan 50 jt token, atau upgrade VIP.',
+		guestEphemeralNotice:
+			'Mode tamu: chat tidak disimpan — riwayat hilang saat refresh. Login untuk menyimpan chat.',
+		guestNoAttachments: 'Lampiran tidak tersedia untuk tamu — login untuk mengirim lampiran.',
 		streamUnavailable: 'Streaming tidak tersedia di browser ini.',
 		modelLabel: 'Model',
 		deleteChat: 'Hapus chat',

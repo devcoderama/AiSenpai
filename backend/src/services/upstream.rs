@@ -58,6 +58,14 @@ pub struct ChatContext {
     /// pemilik upload gambar balasan (tabel uploads wajib punya
     /// user_id ATAU guest_device_id).
     pub guest_device_id: Option<String>,
+    /// Chat tamu EPHEMERAL (migrasi 0006): tidak ada conversation di
+    /// DB — pin cookie + thread upstream TIDAK disimpan server.
+    /// Client native memakai ini untuk melewati baca/tulis pin/thread.
+    pub ephemeral: bool,
+    /// Id thread muse.ai yang dipegang CLIENT (bukan server) untuk
+    /// melanjutkan thread dalam satu sesi tamu. None = thread baru.
+    /// Nilai ini TIDAK PERNAH ditulis ke DB.
+    pub client_thread_id: Option<String>,
 }
 
 /// Stream baris SSE upstream (Bytes mentah, sudah berbentuk `data: ...`).
@@ -287,6 +295,17 @@ impl UpstreamClient {
         match self {
             Self::Muse2Api(_) => Vec::new(),
             Self::Native(c) => c.take_assistant_images(attempt_id).await,
+        }
+    }
+
+    /// Ambil id thread muse.ai satu attempt (ephemeral, migrasi 0006).
+    /// Mode muse2api: selalu None. Mode native: id thread attempt itu
+    /// (None bila tidak ada thread). Dipanggil route non-stream untuk
+    /// dikembalikan ke client tamu — thread dipegang client, bukan DB.
+    pub async fn take_thread_id(&self, attempt_id: Uuid) -> Option<String> {
+        match self {
+            Self::Muse2Api(_) => None,
+            Self::Native(c) => c.take_thread_id(attempt_id).await,
         }
     }
 }

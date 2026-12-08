@@ -21,6 +21,7 @@
 		listConversations,
 		logout,
 		MAX_ATTACHMENTS,
+		newEphemeralSessionId,
 		streamChat,
 		uploadAttachment,
 		type Attachment,
@@ -44,6 +45,15 @@
 	let conversations = $state<Conversation[]>([]);
 	let messages = $state<ChatMessage[]>([]);
 	let conversationId = $state<string | null>(null);
+	// --- Tamu ephemeral (migrasi 0006) ---
+	// Riwayat tamu HANYA di state ini (hilang saat refresh); server
+	// tidak menyimpan apa pun. `ephemeralSessionId` = satu id per chat
+	// tamu (jatah 5 chat baru/30 mnt dihitung darinya); `guestThreadId`
+	// = thread upstream dari server, dikirim lagi tiap turn supaya
+	// thread native berlanjut dalam sesi.
+	let ephemeralSessionId = $state<string | null>(null);
+	let guestThreadId = $state<string | null>(null);
+	let isGuest = $derived(!isLoggedIn());
 	let input = $state('');
 	let streaming = $state(false);
 	/** Progres generate media (v1) selama streaming — null = chat teks biasa. */
@@ -117,6 +127,13 @@
 	}
 
 	function pickFiles(kind: 'photo' | 'video' | 'file') {
+		// Tamu ephemeral (migrasi 0006): lampiran ditolak server —
+		// cegah di UI dengan pesan yang jelas.
+		if (isGuest) {
+			error = $dict.chat.guestNoAttachments;
+			closeAllMenus();
+			return;
+		}
 		closeAllMenus();
 		if (kind === 'photo') photoInput?.click();
 		else if (kind === 'video') videoInput?.click();
@@ -314,8 +331,14 @@
 		} catch {
 			models = [{ id: 'muse-spark', object: 'model', status: 'available' }];
 		}
-		await Promise.all([refreshList(), refreshUsage()]);
-		if (id) await loadConversation(id);
+		// Tamu ephemeral (migrasi 0006): tamu tidak punya conversation di
+	// DB — bila URL menunjuk /chat/:id, kembali ke /chat baru.
+	const guestIdRedirect = isGuest && !!id;
+	if (guestIdRedirect) {
+		goto('/chat', { replaceState: true });
+	}
+	await Promise.all([refreshList(), refreshUsage()]);
+	if (id && !guestIdRedirect) await loadConversation(id);
 	});
 
 	onDestroy(() => {
@@ -336,6 +359,9 @@
 
 	function newChat() {
 		conversationId = null;
+		// Tamu ephemeral: sesi + thread ikut dibuang (chat baru = jatah baru).
+		ephemeralSessionId = null;
+		guestThreadId = null;
 		messages = [];
 		error = '';
 		input = '';
@@ -479,13 +505,26 @@
 		messages = [...messages, { role: 'assistant', content: '' }];
 		streaming = true;
 		mediaProgress = null;
+		// TAMU EPHEMERAL (migrasi 0006): history dikirim penuh dari
+		// client tiap turn (server tidak menyimpan apa pun), tanpa
+		// conversation_id; sesi dibuat sekali per chat, thread upstream
+		// dilanjutkan bila server sudah memberinya.
+		const guest = isGuest;
+		if (guest && !ephemeralSessionId) ephemeralSessionId = newEphemeralSessionId();
+		const historyMessages: ChatMessage[] = guest
+			? messages
+					.filter((m) => m.content.trim().length > 0)
+					.map((m) => ({ role: m.role, content: m.content }))
+			: [{ role: 'user', content: text }];
 		await streamChat(
 			{
-				conversation_id: conversationId,
+				conversation_id: guest ? null : conversationId,
 				model,
-				messages: [{ role: 'user', content: text }],
-				attachments: attachmentIds.length ? attachmentIds : undefined,
-				locale: $lang
+				messages: historyMessages,
+				attachments: guest ? undefined : attachmentIds.length ? attachmentIds : undefined,
+				locale: $lang,
+				ephemeral_session_id: guest ? (ephemeralSessionId ?? undefined) : undefined,
+				upstream_thread_id: guest ? (guestThreadId ?? undefined) : undefined
 			},
 			{
 				onMeta: (cid) => {
@@ -497,6 +536,9 @@
 						window.history.replaceState(null, '', `/chat/${cid}`);
 					}
 					refreshList();
+				},
+				onThreadId: (tid) => {
+					guestThreadId = tid;
 				},
 				onToken: (token) => {
 					messages = messages.map((m, i) =>
@@ -510,11 +552,12 @@
 					streaming = false;
 					// Jalur media: lampiran hasil generate baru ada di
 					// server — muat ulang supaya galeri asisten tampil.
-					if (mediaProgress) {
+					// Tamu ephemeral tidak punya conversation/media server.
+					if (mediaProgress && conversationId) {
 						mediaProgress = null;
 						await refreshCurrentConversation();
 					}
-					refreshList();
+					if (!guest) refreshList();
 					refreshUsage();
 				},
 				onError: (err) => {
@@ -1097,6 +1140,12 @@
 		</header>
 
 		<div class="messages" bind:this={scrollBox}>
+			{#if isGuest}
+				<div class="guest-notice" role="note">
+					<Icon name="eye-slash" />
+					<span>{$dict.chat.guestEphemeralNotice}</span>
+				</div>
+			{/if}
 			{#if loading}
 				<div class="center-col skeleton-wrap">
 					<Skeleton lines={4} />
@@ -1708,6 +1757,25 @@
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
+	}
+	/* Tamu ephemeral (migrasi 0006): pemberitahuan jujur — chat tamu
+	   tidak disimpan, hilang saat refresh. Kaca seperti komponen lain. */
+	.guest-notice {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		max-width: 768px;
+		margin: 0.75rem auto 0;
+		padding: 0.5rem 0.9rem;
+		border-radius: 999px;
+		background: var(--glass-bg);
+		backdrop-filter: blur(12px);
+		-webkit-backdrop-filter: blur(12px);
+		border: 1px solid var(--glass-border);
+		color: var(--muted);
+		font-size: 0.8rem;
+		text-align: center;
 	}
 	.center-col {
 		margin: auto;

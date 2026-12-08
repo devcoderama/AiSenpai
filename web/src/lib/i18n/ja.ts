@@ -121,6 +121,9 @@ export const ja: Dict = {
 		deleteError: 'チャットの削除に失敗しました。',
 		freeLimitError: '無料プランのメッセージは最大4,000文字です。VIPにアップグレードすると長文も送れます。',
 		rateLimitHint: ' — ログインすると週5,000万トークンの上限、またはVIPにアップグレード。',
+		guestEphemeralNotice:
+			'ゲストモード：チャットは保存されません — 更新すると履歴が消えます。保存するにはログインしてください。',
+		guestNoAttachments: 'ゲストは添付ファイルを利用できません — 送信するにはログインしてください。',
 		streamUnavailable: 'このブラウザではストリーミングを利用できません。',
 		modelLabel: 'モデル',
 		deleteChat: 'チャットを削除',

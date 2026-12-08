@@ -37,6 +37,16 @@ pub async fn upload(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let connect_ip = Some(connect_info.0.ip().to_string());
     let caller = resolve_caller(&state, &headers, connect_ip, true).await?;
+    // TAMU EPHEMERAL (migrasi 0006): upload DITOLAK. Upload adalah dua
+    // langkah (file ditulis dulu, baru dikaitkan saat chat) — file tamu
+    // pasti menetap di disk/DB sebelum chat, bahkan bila chat-nya tidak
+    // pernah terjadi. Satu-satunya jaminan "tamu tidak menyimpan apa
+    // pun" adalah menolak di depan, dengan error yang jelas.
+    if matches!(caller, Caller::Guest { .. }) {
+        return Err(AppError::BadRequest(
+            "lampiran tidak tersedia untuk tamu (mode ephemeral): chat tamu tidak menyimpan file — login untuk mengirim lampiran".to_string(),
+        ));
+    }
     let (user_id, guest_device_id) = match &caller {
         Caller::User { user, .. } => (Some(user.id), None),
         Caller::Guest { device_id, .. } => (None, Some(device_id.clone())),
@@ -621,36 +631,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uploads_e2e_guest() {
+    async fn uploads_e2e_guest_ephemeral() {
+        // Tamu EPHEMERAL (migrasi 0006): upload tamu DITOLAK 400,
+        // chat tamu dengan lampiran DITOLAK 400, chat teks tamu jalan
+        // TANPA menyimpan apa pun (conversation_id null, daftar
+        // conversation kosong, GET conversation 404).
         let res = tokio::time::timeout(Duration::from_secs(180), async {
             let Some(pg) = TempPg::start().await else {
                 return; // Pesan skip sudah dicetak di start().
             };
-            // 1. Migrasi 0004 idempotent: copot tabel, jalankan 2x.
-            sqlx::query("DROP TABLE IF EXISTS message_attachments, uploads")
-                .execute(&pg.pool)
-                .await
-                .expect("drop tabel lampiran");
-            let mig = std::fs::read_to_string(
+            // 1. Migrasi 0004 + 0006 idempotent: jalankan 2x.
+            let mig4 = std::fs::read_to_string(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("migrations/0004_uploads.sql"),
             )
             .expect("baca 0004");
-            sqlx::raw_sql(&mig)
+            sqlx::raw_sql(&mig4)
                 .execute(&pg.pool)
                 .await
                 .expect("0004 pertama");
-            sqlx::raw_sql(&mig)
+            sqlx::raw_sql(&mig4)
                 .execute(&pg.pool)
                 .await
                 .expect("0004 kedua (idempotent)");
+            let mig6 = std::fs::read_to_string(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("migrations/0006_guest_ephemeral.sql"),
+            )
+            .expect("baca 0006");
+            sqlx::raw_sql(&mig6)
+                .execute(&pg.pool)
+                .await
+                .expect("0006 pertama");
+            sqlx::raw_sql(&mig6)
+                .execute(&pg.pool)
+                .await
+                .expect("0006 kedua (idempotent)");
             let n: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM information_schema.tables \
-                 WHERE table_name IN ('uploads','message_attachments')",
+                 WHERE table_name IN ('uploads','message_attachments','cookie_guest_seen','guest_ephemeral_sessions')",
             )
             .fetch_one(&pg.pool)
             .await
             .expect("hitung tabel");
-            assert_eq!(n, 2, "kedua tabel 0004 harus ada sesudah 2x jalan");
+            assert_eq!(n, 4, "keempat tabel harus ada sesudah 2x jalan");
 
             // 2. Server nyata + mock muse2api.
             let mock_port = start_mock_muse2api().await;
@@ -672,9 +694,8 @@ mod tests {
             let base = format!("http://127.0.0.1:{port}");
             let http = reqwest::Client::new();
             let dev1 = "test-device-1";
-            let dev2 = "test-device-2";
 
-            // 3. Upload PNG -> 201, kind image.
+            // 3. Upload PNG sebagai tamu -> 400 (ephemeral, bukan 201).
             let up1 = http
                 .post(format!("{base}/api/uploads"))
                 .header("X-Device-Id", dev1)
@@ -685,145 +706,126 @@ mod tests {
                 .body(multipart_body("BOUNDARY1", "kucing.png", "image/png", PNG_BYTES))
                 .send()
                 .await
-                .expect("POST upload png");
-            assert_eq!(up1.status(), 201, "upload png harus 201");
-            let up1: serde_json::Value = up1.json().await.expect("json upload");
-            assert_eq!(up1["kind"], "image");
-            assert_eq!(up1["mime"], "image/png");
-            assert_eq!(up1["filename"], "kucing.png");
-            let up_id = up1["id"].as_str().expect("id upload").to_string();
-            let up_url = up1["url"].as_str().expect("url upload").to_string();
-            assert_eq!(up_url, format!("/api/uploads/{up_id}"));
+                .expect("POST upload png tamu");
+            assert_eq!(up1.status(), 400, "upload tamu harus ditolak 400 (ephemeral)");
+            let n_up: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM uploads")
+                .fetch_one(&pg.pool)
+                .await
+                .expect("hitung uploads");
+            assert_eq!(n_up, 0, "tidak boleh ada baris uploads tamu");
 
-            // 4. Executable ditolak (400); gambar >10 MB ditolak (400).
-            let exe = http
-                .post(format!("{base}/api/uploads"))
+            // 4. Chat tamu dengan lampiran -> 400.
+            let chat_att = http
+                .post(format!("{base}/api/chat"))
                 .header("X-Device-Id", dev1)
-                .header(
-                    "Content-Type",
-                    "multipart/form-data; boundary=BOUNDARY1",
-                )
-                .body(multipart_body(
-                    "BOUNDARY1",
-                    "jahat.exe",
-                    "application/octet-stream",
-                    b"MZ\x90\x00xxxx",
-                ))
+                .json(&serde_json::json!({
+                    "conversation_id": null,
+                    "model": "muse-spark",
+                    "messages": [{"role": "user", "content": "lihat foto ini"}],
+                    "attachments": ["00000000-0000-0000-0000-000000000001"],
+                    "stream": false,
+                }))
                 .send()
                 .await
-                .expect("POST upload exe");
-            assert_eq!(exe.status(), 400, "exe harus ditolak 400");
-            let mut big = vec![0xFF, 0xD8, 0xFF, 0xE0];
-            big.resize((up::MAX_IMAGE_BYTES + 1) as usize, 0);
-            let big_res = http
-                .post(format!("{base}/api/uploads"))
-                .header("X-Device-Id", dev1)
-                .header(
-                    "Content-Type",
-                    "multipart/form-data; boundary=BOUNDARY1",
-                )
-                .body(multipart_body("BOUNDARY1", "besar.jpg", "image/jpeg", &big))
-                .send()
-                .await
-                .expect("POST upload besar");
-            assert_eq!(big_res.status(), 400, "gambar >10 MB harus ditolak 400");
+                .expect("POST chat tamu + lampiran");
+            assert_eq!(
+                chat_att.status(),
+                400,
+                "chat tamu dengan lampiran harus ditolak 400"
+            );
 
-            // 5. Chat lampiran-saja (tanpa teks) -> 200 + conversation baru.
+            // 5. Chat teks tamu (sesi ephemeral baru) -> 200,
+            //    conversation_id null, jawaban mock tampil.
             let chat = http
                 .post(format!("{base}/api/chat"))
                 .header("X-Device-Id", dev1)
                 .json(&serde_json::json!({
                     "conversation_id": null,
                     "model": "muse-spark",
-                    "messages": [{"role": "user", "content": ""}],
-                    "attachments": [up_id],
+                    "messages": [{"role": "user", "content": "halo"}],
+                    "ephemeral_session_id": "sesi-tes-1",
                     "stream": false,
                 }))
                 .send()
                 .await
-                .expect("POST chat lampiran");
-            assert_eq!(chat.status(), 200, "chat lampiran-saja harus 200");
+                .expect("POST chat tamu");
+            assert_eq!(chat.status(), 200, "chat teks tamu harus 200");
             let chat: serde_json::Value = chat.json().await.expect("json chat");
-            let cid = chat["conversation_id"]
-                .as_str()
-                .expect("conversation_id")
-                .to_string();
-
-            // 6. GET conversation: pesan user membawa lampiran.
-            let conv = http
-                .get(format!("{base}/api/conversations/{cid}"))
-                .header("X-Device-Id", dev1)
-                .send()
-                .await
-                .expect("GET conversation");
-            assert_eq!(conv.status(), 200);
-            let conv: serde_json::Value = conv.json().await.expect("json conversation");
-            let msgs = conv["messages"].as_array().expect("messages array");
-            assert_eq!(msgs.len(), 2, "pesan user + jawaban mock");
-            assert_eq!(msgs[0]["content"], "");
-            let atts = msgs[0]["attachments"].as_array().expect("attachments array");
-            assert_eq!(atts.len(), 1);
-            assert_eq!(atts[0]["id"], up_id);
-            assert_eq!(atts[0]["kind"], "image");
-            assert_eq!(msgs[1]["content"], "halo dari mock");
-
-            // 7. Serve: pemilik 200, device lain 404, ?device= 200, Range 206.
-            let serve = http
-                .get(format!("{base}{up_url}"))
-                .header("X-Device-Id", dev1)
-                .send()
-                .await
-                .expect("GET serve pemilik");
-            assert_eq!(serve.status(), 200);
-            assert_eq!(
-                serve.headers().get("content-type").unwrap().to_str().unwrap(),
-                "image/png"
+            assert!(
+                chat.get("conversation_id").map(|v| v.is_null()).unwrap_or(false),
+                "conversation_id tamu harus null, dapat: {chat}"
             );
-            assert_eq!(
-                serve.bytes().await.expect("body serve").as_ref(),
-                PNG_BYTES
-            );
-            let serve_other = http
-                .get(format!("{base}{up_url}"))
-                .header("X-Device-Id", dev2)
-                .send()
-                .await
-                .expect("GET serve device lain");
-            assert_eq!(serve_other.status(), 404, "bukan pemilik harus 404");
-            let serve_q = http
-                .get(format!("{base}{up_url}?device={dev1}"))
-                .send()
-                .await
-                .expect("GET serve ?device=");
-            assert_eq!(serve_q.status(), 200, "?device= pemilik harus 200");
-            let serve_range = http
-                .get(format!("{base}{up_url}"))
-                .header("X-Device-Id", dev1)
-                .header("Range", "bytes=0-3")
-                .send()
-                .await
-                .expect("GET serve range");
-            assert_eq!(serve_range.status(), 206);
-            assert_eq!(
-                serve_range.bytes().await.expect("body range").as_ref(),
-                &PNG_BYTES[..4]
-            );
+            assert_eq!(chat["choices"][0]["message"]["content"], "halo dari mock");
 
-            // 8. Lampiran yang sama dipakai lagi -> 400.
-            let reuse = http
+            // 6. Turn lanjutan sesi yang sama (riwayat dikirim client)
+            //    -> 200 lagi, dan TIDAK memakan jatah baru: jatah tamu
+            //    tetap 1 (bukan 2) di jendela ini.
+            let chat2 = http
                 .post(format!("{base}/api/chat"))
                 .header("X-Device-Id", dev1)
                 .json(&serde_json::json!({
-                    "conversation_id": cid,
+                    "conversation_id": null,
                     "model": "muse-spark",
-                    "messages": [{"role": "user", "content": "lagi"}],
-                    "attachments": [up_id],
+                    "messages": [
+                        {"role": "user", "content": "halo"},
+                        {"role": "assistant", "content": "halo dari mock"},
+                        {"role": "user", "content": "lanjut"}
+                    ],
+                    "ephemeral_session_id": "sesi-tes-1",
                     "stream": false,
                 }))
                 .send()
                 .await
-                .expect("POST chat reuse");
-            assert_eq!(reuse.status(), 400, "lampiran terpakai harus ditolak 400");
+                .expect("POST chat tamu turn 2");
+            assert_eq!(chat2.status(), 200, "turn lanjutan sesi sama harus 200");
+
+            // 7. TIDAK ADA yang tersimpan: conversations/messages kosong,
+            //    daftar conversation tamu kosong, GET conversation 404.
+            let n_conv: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations")
+                .fetch_one(&pg.pool)
+                .await
+                .expect("hitung conversations");
+            assert_eq!(n_conv, 0, "tidak boleh ada conversation tamu tersimpan");
+            let n_msg: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+                .fetch_one(&pg.pool)
+                .await
+                .expect("hitung messages");
+            assert_eq!(n_msg, 0, "tidak boleh ada pesan tamu tersimpan");
+            let list = http
+                .get(format!("{base}/api/conversations"))
+                .header("X-Device-Id", dev1)
+                .send()
+                .await
+                .expect("GET daftar conversation tamu");
+            assert_eq!(list.status(), 200);
+            let list: serde_json::Value = list.json().await.expect("json daftar");
+            assert_eq!(
+                list["data"].as_array().map(|a| a.len()).unwrap_or(99),
+                0,
+                "daftar conversation tamu harus kosong"
+            );
+            let get_one = http
+                .get(format!("{base}/api/conversations/00000000-0000-0000-0000-000000000001"))
+                .header("X-Device-Id", dev1)
+                .send()
+                .await
+                .expect("GET conversation tamu");
+            assert_eq!(get_one.status(), 404, "GET conversation tamu harus 404");
+
+            // 8. Sesi ephemeral tercatat (1 baris), jatah tetap 1.
+            let n_sess: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM guest_ephemeral_sessions")
+                    .fetch_one(&pg.pool)
+                    .await
+                    .expect("hitung sesi ephemeral");
+            assert_eq!(n_sess, 1, "satu sesi ephemeral harus tercatat sekali");
+            let n_lim: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(chat_count), 0) FROM guest_limits",
+            )
+            .fetch_one(&pg.pool)
+            .await
+            .expect("hitung jatah");
+            assert_eq!(n_lim, 1, "dua turn satu sesi hanya memakan 1 jatah");
         })
         .await;
         assert!(res.is_ok(), "tes upload e2e timeout");

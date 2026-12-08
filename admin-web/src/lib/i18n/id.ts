@@ -258,6 +258,17 @@ export const id = {
 		colSlot: 'Slot',
 		colPinned: 'Conversation pin',
 		emptyAffected: 'Tidak ada user yang di-assign ke cookie ini.',
+		everConnectedTitle: 'Pengguna yang pernah terhubung',
+		everConnectedHint:
+			'Riwayat pemakaian cookie ini (mode native saja; mode muse2api tidak memakai cookie). User login dari conversation yang pernah pin ke cookie ini; tamu anonim hanya tercatat sebagai hash device (tanpa email, IP, atau isi chat).',
+		everLoginTitle: 'User login',
+		everGuestTitle: 'Tamu anonim',
+		emptyEverLogin: 'Belum ada user login yang conversation-nya pin ke cookie ini.',
+		emptyEverGuest: 'Belum ada tamu yang tercatat memakai cookie ini.',
+		colDeviceHash: 'Hash device',
+		colFirstSeen: 'Pertama terlihat',
+		colLastSeen: 'Terakhir terlihat',
+		colChats: 'Chat',
 		confirmDelete:
 			'Hapus cookie ini? Bila masih ada assignment user, hapus akan ditolak (409) — lepas assignment dulu.',
 		confirmDeleteYes: 'Ya, hapus',

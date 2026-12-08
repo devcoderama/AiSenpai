@@ -354,26 +354,12 @@ pub async fn find_conversation_for_user(
     .await
 }
 
-/// Cari conversation milik tamu (user_id NULL, device cocok, belum dihapus).
-pub async fn find_conversation_for_guest(
-    pool: &PgPool,
-    conversation_id: Uuid,
-    device_id: &str,
-) -> Result<Option<Conversation>, sqlx::Error> {
-    sqlx::query_as::<_, Conversation>(
-        "SELECT id, user_id, title, model_slug, created_at, updated_at \
-         FROM conversations WHERE id = $1 AND user_id IS NULL \
-         AND guest_device_id = $2 AND deleted_at IS NULL",
-    )
-    .bind(conversation_id)
-    .bind(device_id)
-    .fetch_optional(pool)
-    .await
-}
-
 /// Id thread muse.ai yang dikunci ke conversation ini (D14, migrasi
 /// 0005). None = belum ada pesan yang terkirim pasca-migrasi (atau
 /// thread belum sempat tersimpan).
+// NOTE (migrasi 0006): helper tamu `find_conversation_for_guest` +
+// `list_conversations_for_guest` DIHAPUS — chat tamu ephemeral tidak
+// lagi punya conversation di DB, jadi tidak ada yang dicari/didaftar.
 pub async fn get_conversation_thread_id(
     pool: &PgPool,
     conversation_id: Uuid,
@@ -417,21 +403,6 @@ pub async fn list_conversations_for_user(
          ORDER BY updated_at DESC LIMIT 50",
     )
     .bind(user_id)
-    .fetch_all(pool)
-    .await
-}
-
-/// Daftar conversation tamu (device ini, terbaru dulu, max 50).
-pub async fn list_conversations_for_guest(
-    pool: &PgPool,
-    device_id: &str,
-) -> Result<Vec<Conversation>, sqlx::Error> {
-    sqlx::query_as::<_, Conversation>(
-        "SELECT id, user_id, title, model_slug, created_at, updated_at \
-         FROM conversations WHERE user_id IS NULL AND guest_device_id = $1 \
-         AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50",
-    )
-    .bind(device_id)
     .fetch_all(pool)
     .await
 }

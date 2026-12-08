@@ -804,6 +804,8 @@ async fn native_e2e_mock() {
             conversation_id: None,
             attempt_id: uuid::Uuid::new_v4(),
             guest_device_id: None,
+            ephemeral: false,
+            client_thread_id: None,
         };
         let messages = [UpstreamMessage {
             role: "user".to_string(),
@@ -867,6 +869,8 @@ async fn native_e2e_mock() {
             conversation_id: Some(conv.id),
             attempt_id: attempt,
             guest_device_id: Some("e2e-dev-1".to_string()),
+            ephemeral: false,
+            client_thread_id: None,
         };
         // 4a. Pesan 1 (multi-turn, thread baru): prompt = lipatan;
         // thread mock-thread-2 tersimpan; 3 gambar tersimpan (dedupe

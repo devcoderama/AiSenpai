@@ -259,6 +259,17 @@ export const ja: Dict = {
 		colSlot: 'スロット',
 		colPinned: '固定中の会話',
 		emptyAffected: 'この Cookie に割り当てられたユーザーはいません。',
+		everConnectedTitle: '接続したことのあるユーザー',
+		everConnectedHint:
+			'この Cookie の利用履歴（ネイティブモードのみ。muse2api モードは Cookie を使いません）。ログインユーザーはこの Cookie にピン留めされたことのある会話から、匿名ゲストはデバイスハッシュのみで記録されます（メール・IP・チャット内容なし）。',
+		everLoginTitle: 'ログインユーザー',
+		everGuestTitle: '匿名ゲスト',
+		emptyEverLogin: 'この Cookie にピン留めされた会話のあるログインユーザーはまだいません。',
+		emptyEverGuest: 'この Cookie を使ったゲストはまだ記録されていません。',
+		colDeviceHash: 'デバイスハッシュ',
+		colFirstSeen: '初回',
+		colLastSeen: '最終',
+		colChats: 'チャット',
 		confirmDelete:
 			'この Cookie を削除しますか？ユーザーがまだ割り当てられている場合、削除は拒否されます（409）— 先に割り当てを解除してください。',
 		confirmDeleteYes: 'はい、削除する',

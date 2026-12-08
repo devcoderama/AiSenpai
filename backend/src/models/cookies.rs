@@ -67,6 +67,30 @@ pub struct AssignmentWithUser {
     pub pinned_conversations: i64,
 }
 
+/// Satu baris `cookie_guest_seen` (migrasi 0006): jejak ANONIM tamu
+/// yang pernah memakai cookie ini. Hanya hash device — tanpa email,
+/// IP mentah, isi pesan/file/thread.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct GuestSeenRow {
+    pub guest_device_hash: String,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    pub chat_count: i64,
+}
+
+/// Satu user LOGIN yang percakapannya pernah pin ke cookie ini
+/// (migrasi 0006, seksi "pernah terhubung"): dari `conversations`
+/// (bukan assignment) — jadi tampil juga bila assignment-nya sudah
+/// dilepas tapi conversation-nya masih pin ke cookie ini.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct PinnedUserRow {
+    pub user_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub pinned_conversations: i64,
+    pub last_used: Option<DateTime<Utc>>,
+}
+
 const COOKIE_COLS: &str = "id, label, is_guest, cookie_names, status::text AS status, \
     expires_at, last_checked_at, last_used_at, use_count, rotation_noted_at, \
     last_rotation_names, expiry_warned_at, \
@@ -446,4 +470,63 @@ pub async fn touch_cookie_usage(pool: &PgPool, cookie_id: Uuid) -> Result<(), sq
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Catat SATU chat tamu yang memakai cookie ini (migrasi 0006,
+/// mode native saja — mode muse2api tidak memakai cookie apa pun).
+/// Upsert anonim: hash device + hitung chat, tanpa isi apa pun.
+/// Kegagalan di sini tidak boleh menggagalkan chat (pemanggil
+/// mengabaikan error-nya) — jejak ini pelengkap, bukan inti.
+pub async fn record_guest_seen(
+    pool: &PgPool,
+    cookie_id: Uuid,
+    guest_device_hash: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO cookie_guest_seen (cookie_id, guest_device_hash, first_seen, last_seen, chat_count) \
+         VALUES ($1, $2, now(), now(), 1) \
+         ON CONFLICT (cookie_id, guest_device_hash) DO UPDATE \
+         SET last_seen = now(), chat_count = cookie_guest_seen.chat_count + 1",
+    )
+    .bind(cookie_id)
+    .bind(guest_device_hash)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Jejak anonim tamu yang pernah memakai cookie ini (terbaru dulu).
+pub async fn list_cookie_guest_seen(
+    pool: &PgPool,
+    cookie_id: Uuid,
+) -> Result<Vec<GuestSeenRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT guest_device_hash, first_seen, last_seen, chat_count \
+         FROM cookie_guest_seen WHERE cookie_id = $1 ORDER BY last_seen DESC",
+    )
+    .bind(cookie_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// User LOGIN yang percakapannya (masih ada, belum dihapus) pernah pin
+/// ke cookie ini — dari `conversations.upstream_cookie_id`, bukan dari
+/// assignment. Jadi tampil juga untuk cookie tamu / unassigned yang
+/// dipakai tamu sebagai fallback: tamu login? tidak — tamu tidak punya
+/// user_id; baris ini HANYA user login.
+pub async fn list_cookie_pinned_users(
+    pool: &PgPool,
+    cookie_id: Uuid,
+) -> Result<Vec<PinnedUserRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT conv.user_id, u.email, u.role::text AS role, \
+                COUNT(*) AS pinned_conversations, MAX(conv.updated_at) AS last_used \
+         FROM conversations conv JOIN users u ON u.id = conv.user_id \
+         WHERE conv.upstream_cookie_id = $1 AND conv.user_id IS NOT NULL \
+           AND conv.deleted_at IS NULL \
+         GROUP BY conv.user_id, u.email, u.role ORDER BY last_used DESC NULLS LAST",
+    )
+    .bind(cookie_id)
+    .fetch_all(pool)
+    .await
 }

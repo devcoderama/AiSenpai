@@ -259,6 +259,17 @@ export const ko: Dict = {
 		colSlot: '슬롯',
 		colPinned: '고정된 대화',
 		emptyAffected: '이 쿠키에 할당된 사용자가 없습니다.',
+		everConnectedTitle: '연결한 적 있는 사용자',
+		everConnectedHint:
+			'이 쿠키의 사용 기록(네이티브 모드만 해당, muse2api 모드는 쿠키를 사용하지 않음). 로그인 사용자는 이 쿠키에 고정된 적 있는 대화에서, 익명 게스트는 기기 해시로만 기록됩니다(이메일·IP·채팅 내용 없음).',
+		everLoginTitle: '로그인 사용자',
+		everGuestTitle: '익명 게스트',
+		emptyEverLogin: '이 쿠키에 고정된 대화가 있는 로그인 사용자가 아직 없습니다.',
+		emptyEverGuest: '이 쿠키를 사용한 게스트가 아직 기록되지 않았습니다.',
+		colDeviceHash: '기기 해시',
+		colFirstSeen: '최초 확인',
+		colLastSeen: '마지막 확인',
+		colChats: '채팅',
 		confirmDelete:
 			'이 쿠키를 삭제하시겠습니까? 사용자가 아직 할당되어 있으면 삭제가 거부됩니다 (409) — 먼저 할당을 해제하세요.',
 		confirmDeleteYes: '예, 삭제',

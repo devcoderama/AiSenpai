@@ -121,6 +121,9 @@ export const es: Dict = {
 		deleteError: 'No se pudo eliminar el chat.',
 		freeLimitError: 'Los mensajes gratuitos tienen un máximo de 4.000 caracteres. Mejora a VIP para mensajes más largos.',
 		rateLimitHint: ' — inicia sesión para un límite semanal de 50 M de tokens, o mejora a VIP.',
+		guestEphemeralNotice:
+			'Modo invitado: los chats no se guardan — el historial desaparece al actualizar. Inicia sesión para guardar chats.',
+		guestNoAttachments: 'Los archivos adjuntos no están disponibles para invitados — inicia sesión para enviarlos.',
 		streamUnavailable: 'La transmisión no está disponible en este navegador.',
 		modelLabel: 'Modelo',
 		deleteChat: 'Eliminar chat',

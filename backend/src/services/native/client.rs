@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::models::cookies;
 use crate::services::cookie_crypto;
+use crate::services::guest as guest_svc;
 use crate::services::upstream::{chunk_content, ChatContext, UpstreamError, UpstreamMessage};
 
 use super::browser::{run_browser_chat, BrowserEvent, BrowserOutcome, DownloadedImage};
@@ -79,6 +80,12 @@ pub struct NativeClient {
     /// menumpuk. Hanya attempt /api/chat (ada conversation) yang
     /// dilacak; /v1 tidak (tidak ada pesan untuk dikaitkan).
     image_uploads: Arc<tokio::sync::Mutex<std::collections::HashMap<Uuid, Vec<Uuid>>>>,
+    /// Id thread muse.ai yang dipakai attempt ini (D14 + ephemeral):
+    /// ditulis drive_chat saat Done (atau penanda None bila tidak ada
+    /// thread). Route mengambilnya untuk dikembalikan ke CLIENT
+    /// (tamu ephemeral memegang thread-nya sendiri) — TIDAK PERNAH
+    /// ditulis ke DB untuk tamu. Pola sama seperti image_uploads.
+    thread_ids: Arc<tokio::sync::Mutex<std::collections::HashMap<Uuid, Option<String>>>>,
 }
 
 impl NativeClient {
@@ -89,6 +96,7 @@ impl NativeClient {
             config,
             native_pool,
             image_uploads: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            thread_ids: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -108,6 +116,24 @@ impl NativeClient {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         Vec::new()
+    }
+
+    /// Ambil id thread muse.ai satu attempt (ephemeral). Dipanggil
+    /// route sesudah chat selesai, untuk dikembalikan ke client tamu
+    /// (client yang memegang thread-nya). None = attempt ini tidak
+    /// memakai thread (mode muse2api / thread gagal terbentuk).
+    /// Pola tunggu sama seperti take_assistant_images (maks ~2 dtk).
+    pub async fn take_thread_id(&self, attempt_id: Uuid) -> Option<String> {
+        for _ in 0..20 {
+            {
+                let mut map = self.thread_ids.lock().await;
+                if let Some(tid) = map.remove(&attempt_id) {
+                    return tid;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        None
     }
 
     /// Tentukan cookie awal untuk satu request chat (§5.2).
@@ -161,6 +187,30 @@ impl NativeClient {
                 })
             }
             None => {
+                // Tamu EPHEMERAL (migrasi 0006): tidak ada conversation
+                // di DB — pin TIDAK dibaca/ditulis, thread TIDAK
+                // dibaca/ditulis dari DB. Cookie dipilih seperti tamu
+                // biasa (unassigned sehat dulu, lalu cookie is_guest),
+                // thread awal dari CLIENT (bila ia memegangnya).
+                if ctx.ephemeral {
+                    let picked = pool::pick_pin_for_new_conversation(
+                        &self.pool,
+                        None,
+                        "guest",
+                    )
+                    .await
+                    .map_err(|e| UpstreamError::Browser(format!("gagal memilih cookie: {e}")))?
+                    .ok_or_else(no_cookie)?;
+                    return Ok(ChatPlan {
+                        user_id: None,
+                        role: ctx.role.clone(),
+                        conversation_id: None,
+                        start_cookie: picked,
+                        thread_id: ctx.client_thread_id.clone(),
+                        attempt_id: ctx.attempt_id,
+                        guest_device_id: ctx.guest_device_id.clone(),
+                    });
+                }
                 let picked = pool::pick_pin_for_new_conversation(&self.pool, ctx.user_id, &ctx.role)
                     .await
                     .map_err(|e| UpstreamError::Browser(format!("gagal memilih cookie: {e}")))?
@@ -368,11 +418,26 @@ impl NativeClient {
     ) {
         let attempt_id = plan.attempt_id;
         let has_conversation = plan.conversation_id.is_some();
+        // Hanya tamu ephemeral yang butuh thread-nya dikembalikan
+        // (route non-stream mengambilnya lewat take_thread_id; stream
+        // sudah dikirim sebagai event `thread` di dalam inner). Untuk
+        // attempt lain entri thread dibersihkan supaya map tidak
+        // menumpuk seumur proses.
+        let needs_thread = plan.user_id.is_none() && !has_conversation;
         self.drive_chat_inner(plan, prompt_new, prompt_continue, tx)
             .await;
         if has_conversation {
             let mut map = self.image_uploads.lock().await;
             map.entry(attempt_id).or_insert_with(Vec::new);
+        }
+        // Penanda thread (bila inner tidak menulisnya — mis. gagal
+        // sebelum Done): supaya take_thread_id tidak menunggu sia-sia.
+        // Nilai None berarti "tidak ada thread".
+        let mut tmap = self.thread_ids.lock().await;
+        if needs_thread {
+            tmap.entry(attempt_id).or_insert(None);
+        } else {
+            tmap.remove(&attempt_id);
         }
     }
 
@@ -610,13 +675,48 @@ impl NativeClient {
                     // belum tercatat lewat event (atau berbeda).
                     // (Tidak perlu memperbarui live_thread_id: Done
                     // langsung return, tidak ada attempt berikutnya.)
-                    if let Some(tid) = &result.thread_id {
+                    // Tamu EPHEMERAL: thread TIDAK ditulis ke DB —
+                    // dicatat di memori (take_thread_id) + dikirim ke
+                    // client lewat event SSE `thread`, supaya client
+                    // yang memegangnya untuk turn berikutnya.
+                    let final_thread_id = result
+                        .thread_id
+                        .clone()
+                        .or_else(|| live_thread_id.clone());
+                    if let Some(tid) = &final_thread_id {
                         if live_thread_id.as_deref() != Some(tid.as_str()) {
                             if let Some(cid) = plan.conversation_id {
                                 let _ = crate::models::set_conversation_thread_id(
                                     &self.pool, cid, tid,
                                 )
                                 .await;
+                            }
+                        }
+                        {
+                            let mut tmap = self.thread_ids.lock().await;
+                            tmap.insert(plan.attempt_id, Some(tid.clone()));
+                        }
+                        if plan.conversation_id.is_none() && plan.user_id.is_none() {
+                            let _ = tx
+                                .send(sse_thread_line(tid))
+                                .await;
+                        }
+                    }
+                    // Jejak anonim tamu (migrasi 0006): SATU baris
+                    // cookie_guest_seen per (cookie, hash device) —
+                    // tanpa isi. Gagal catat = log saja, chat tetap
+                    // berhasil (jejak ini pelengkap, bukan inti).
+                    if plan.user_id.is_none() {
+                        if let Some(device) = &plan.guest_device_id {
+                            let hash = guest_svc::hash_device(device);
+                            if let Err(e) = cookies::record_guest_seen(
+                                &self.pool, current, &hash,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    "guest seen: gagal mencatat pemakaian cookie {current}: {e}"
+                                );
                             }
                         }
                     }
@@ -833,6 +933,11 @@ fn decrypt_header(
         .map_err(UpstreamError::Browser)?;
     String::from_utf8(bytes)
         .map_err(|_| UpstreamError::Browser("header cookie tersimpan bukan UTF-8".to_string()))
+}
+
+fn sse_thread_line(thread_id: &str) -> String {
+    let value = serde_json::json!({"upstream_thread_id": thread_id});
+    format!("event: thread\ndata: {value}\n\n")
 }
 
 fn sse_role_line() -> String {

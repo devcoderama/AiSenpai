@@ -92,6 +92,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         // Modul 10: kelola cookie upstream (role admin saja).
         .route("/api/admin/cookies", get(admin::list_cookies).post(admin::add_cookie))
         .route("/api/admin/cookies/{id}", get(admin::get_cookie).patch(admin::patch_cookie).delete(admin::delete_cookie))
+        .route("/api/admin/cookies/{id}/guest-users", get(admin::list_cookie_guest_users))
         .route("/api/admin/cookies/{id}/header", post(admin::replace_cookie_header))
         .route("/api/admin/cookies/{id}/test", post(admin::test_cookie))
         .route("/api/admin/cookies/{id}/test-chat", post(admin::test_chat_cookie))

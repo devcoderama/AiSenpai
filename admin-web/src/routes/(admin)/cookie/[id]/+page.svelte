@@ -5,6 +5,7 @@
 	import {
 		deleteCookie,
 		fetchCookie,
+		fetchCookieGuestUsers,
 		formatDate,
 		getCookieUsage,
 		HttpError,
@@ -14,16 +15,24 @@
 		testChatCookie,
 		testCookie,
 		type AffectedUser,
+		type CookieGuestSeen,
+		type CookiePinnedUser,
 		type CookieUsage,
 		type UpstreamCookie
 	} from '$lib/api';
 	import { dict, fmtNum, t } from '$lib/i18n';
 	import ConfirmBar from '$lib/ConfirmBar.svelte';
+	import Skeleton from '$lib/Skeleton.svelte';
 	import Toggle from '$lib/Toggle.svelte';
 	import { onMount } from 'svelte';
 
 	let cookie = $state<UpstreamCookie | null>(null);
 	let affected = $state<AffectedUser[]>([]);
+	// Pengguna yang pernah terhubung (migrasi 0006) — dipisah dari
+	// "User yang terdampak" (assignment VIP/free aktif).
+	let pinnedUsers = $state<CookiePinnedUser[]>([]);
+	let guestSeen = $state<CookieGuestSeen[]>([]);
+	let guestUsersLoading = $state(false);
 	let loading = $state(true);
 	let error = $state('');
 	let notice = $state('');
@@ -58,6 +67,19 @@
 			affected = res.affected_users;
 			editLabel = res.cookie.label;
 			editGuest = res.cookie.is_guest;
+			// "Pernah terhubung" dimuat terpisah — gagal tidak boleh
+			// merusak halaman detail.
+			guestUsersLoading = true;
+			try {
+				const gu = await fetchCookieGuestUsers(id);
+				pinnedUsers = gu.login_users;
+				guestSeen = gu.guest_seen;
+			} catch {
+				pinnedUsers = [];
+				guestSeen = [];
+			} finally {
+				guestUsersLoading = false;
+			}
 		} catch (e) {
 			error = e instanceof HttpError ? e.message : t().cookies.loadDetailError;
 		} finally {
@@ -436,5 +458,72 @@
 				</tbody>
 			</table>
 		</div>
+	</div>
+
+	<!-- Pengguna yang pernah terhubung (migrasi 0006) — dipisah dari
+	     "User yang terdampak": (a) user login yang conversation-nya
+	     pernah pin ke cookie ini, (b) tamu anonim (hash device
+	     terpotong, tanpa email/IP/isi). -->
+	<div class="card">
+		<h2 style="margin-top: 0;">{$dict.cookies.everConnectedTitle}</h2>
+		<p class="muted">
+			{$dict.cookies.everConnectedHint}
+		</p>
+		{#if guestUsersLoading}
+			<Skeleton lines={3} />
+		{:else}
+			<h3>{$dict.cookies.everLoginTitle}</h3>
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th>{$dict.cookies.colEmail}</th>
+							<th>{$dict.cookies.colRole}</th>
+							<th>{$dict.cookies.colPinned}</th>
+							<th>{$dict.cookies.colLastUsed}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each pinnedUsers as u}
+							<tr onclick={() => goto(`/pengguna/${u.user_id}`)}>
+								<td>{u.email}</td>
+								<td><span class="badge badge-{u.role}">{u.role}</span></td>
+								<td>{u.pinned_conversations}</td>
+								<td>{formatDate(u.last_used)}</td>
+							</tr>
+						{/each}
+						{#if pinnedUsers.length === 0}
+							<tr><td colspan="4" class="muted">{$dict.cookies.emptyEverLogin}</td></tr>
+						{/if}
+					</tbody>
+				</table>
+			</div>
+			<h3 style="margin-top: 1.25rem;">{$dict.cookies.everGuestTitle}</h3>
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th>{$dict.cookies.colDeviceHash}</th>
+							<th>{$dict.cookies.colFirstSeen}</th>
+							<th>{$dict.cookies.colLastSeen}</th>
+							<th>{$dict.cookies.colChats}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each guestSeen as g}
+							<tr>
+								<td><code>{g.device_hash_prefix}…</code></td>
+								<td>{formatDate(g.first_seen)}</td>
+								<td>{formatDate(g.last_seen)}</td>
+								<td>{g.chat_count}</td>
+							</tr>
+						{/each}
+						{#if guestSeen.length === 0}
+							<tr><td colspan="4" class="muted">{$dict.cookies.emptyEverGuest}</td></tr>
+						{/if}
+					</tbody>
+				</table>
+			</div>
+		{/if}
 	</div>
 {/if}

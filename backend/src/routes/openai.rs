@@ -447,6 +447,9 @@ pub async fn chat_completions(
         // diberi id (dipakai native sebagai kunci internal saja).
         attempt_id: Uuid::new_v4(),
         guest_device_id: None,
+        // /v1 selalu user login (API key) — bukan tamu ephemeral.
+        ephemeral: false,
+        client_thread_id: None,
     };
     // 5. Jalur tools aktif (emulasi): panggil upstream SEKALI tanpa
     //    streaming — parse tool call butuh teks lengkap. stream=true

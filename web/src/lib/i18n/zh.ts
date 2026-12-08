@@ -121,6 +121,8 @@ export const zh: Dict = {
 		deleteError: '删除聊天失败。',
 		freeLimitError: '免费消息最多 4,000 个字符，升级 VIP 可发送更长的消息。',
 		rateLimitHint: ' — 登录可获得每周 5,000 万 token 额度，或升级 VIP。',
+		guestEphemeralNotice: '访客模式：聊天不会保存 — 刷新后记录将消失。登录即可保存聊天。',
+		guestNoAttachments: '访客无法使用附件 — 登录后即可发送附件。',
 		streamUnavailable: '此浏览器不支持流式传输。',
 		modelLabel: '模型',
 		deleteChat: '删除聊天',

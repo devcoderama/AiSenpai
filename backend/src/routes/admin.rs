@@ -153,6 +153,7 @@ pub async fn list_audit_logs(
 //   GET    /api/admin/cookies                    -> daftar cookie (metadata)
 //   POST   /api/admin/cookies                    -> tambah cookie (header utuh)
 //   GET    /api/admin/cookies/:id                -> detail + user terdampak
+//   GET    /api/admin/cookies/:id/guest-users     -> user yang pernah terhubung (login pin + tamu anonim)
 //   PATCH  /api/admin/cookies/:id                -> ubah label / flag tamu
 //   DELETE /api/admin/cookies/:id                -> hapus (409 bila masih
 //                                                   dirujuk assignment)
@@ -325,6 +326,45 @@ pub async fn get_cookie(
     Ok(Json(json!({
         "cookie": cookie,
         "affected_users": affected,
+    })))
+}
+
+/// GET /api/admin/cookies/:id/guest-users — "Pengguna yang pernah
+/// terhubung" (migrasi 0006). Dua sumber, dipisah jelas:
+/// (a) `login_users`: user LOGIN yang conversation-nya pernah pin ke
+///     cookie ini (dari `conversations.upstream_cookie_id` — bukan
+///     assignment; tampil juga bila assignment sudah dilepas).
+/// (b) `guest_seen`: tamu ANONIM dari `cookie_guest_seen` — hash device
+///     dipotong 12 karakter untuk tampil (hash utuh tidak pernah
+///     keluar dari server), tanpa email/IP/isi.
+/// Mode muse2api tidak memakai cookie apa pun — daftar ini hanya terisi
+/// dari chat mode native (dan dari pin conversation login yang ada).
+pub async fn list_cookie_guest_users(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let Some(cookie) = cookies::get_cookie(&state.pool, id).await else {
+        return Err(AppError::NotFound("cookie tidak ditemukan".to_string()));
+    };
+    let login_users = cookies::list_cookie_pinned_users(&state.pool, id).await?;
+    let seen = cookies::list_cookie_guest_seen(&state.pool, id).await?;
+    let guest_seen: Vec<serde_json::Value> = seen
+        .iter()
+        .map(|r| {
+            json!({
+                "device_hash_prefix": r.guest_device_hash.chars().take(12).collect::<String>(),
+                "first_seen": r.first_seen,
+                "last_seen": r.last_seen,
+                "chat_count": r.chat_count,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "cookie_id": cookie.id,
+        "label": cookie.label,
+        "login_users": login_users,
+        "guest_seen": guest_seen,
     })))
 }
 

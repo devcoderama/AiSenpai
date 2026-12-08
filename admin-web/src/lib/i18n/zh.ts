@@ -259,6 +259,17 @@ export const zh: Dict = {
 		colSlot: '槽位',
 		colPinned: '已固定的会话',
 		emptyAffected: '没有用户分配到该 Cookie。',
+		everConnectedTitle: '曾经连接的用户',
+		everConnectedHint:
+			'该 Cookie 的使用记录（仅原生模式；muse2api 模式不使用 Cookie）。登录用户来自曾经固定到该 Cookie 的会话；匿名访客仅以设备哈希记录（无邮箱、IP 或聊天内容）。',
+		everLoginTitle: '登录用户',
+		everGuestTitle: '匿名访客',
+		emptyEverLogin: '尚无登录用户的会话固定到该 Cookie。',
+		emptyEverGuest: '尚无访客使用该 Cookie 的记录。',
+		colDeviceHash: '设备哈希',
+		colFirstSeen: '首次出现',
+		colLastSeen: '最后出现',
+		colChats: '聊天',
 		confirmDelete:
 			'要删除该 Cookie 吗？如果仍有用户分配，删除将被拒绝（409）— 请先解除分配。',
 		confirmDeleteYes: '是，删除',

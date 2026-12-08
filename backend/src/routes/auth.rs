@@ -260,6 +260,10 @@ pub async fn me(user: AuthUser) -> AppResult<Json<serde_json::Value>> {
 /// POST /api/auth/migrate-guest — pindahkan history tamu ke akun login.
 /// Auth: Bearer ATAU cookie (extractor AuthUser) + X-Device-Id (device
 /// saat jadi tamu).
+/// EPHEMERAL (migrasi 0006): chat tamu baru tidak lagi tersimpan, jadi
+/// tidak ada yang dipindah — respons `migrated_conversations: 0`.
+/// Fungsi ini tetap ada untuk kompatibilitas (dan untuk percakapan
+/// tamu LAMA yang belum ter-purge sebelum migrasi 0006 jalan).
 pub async fn migrate_guest(
     State(state): State<AppState>,
     user: AuthUser,

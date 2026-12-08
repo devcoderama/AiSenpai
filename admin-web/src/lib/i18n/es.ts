@@ -260,6 +260,17 @@ export const es: Dict = {
 		colSlot: 'Espacio',
 		colPinned: 'Conversaciones fijadas',
 		emptyAffected: 'No hay usuarios asignados a esta cookie.',
+		everConnectedTitle: 'Usuarios que se han conectado',
+		everConnectedHint:
+			'Historial de uso de esta cookie (solo modo nativo; el modo muse2api no usa cookies). Los usuarios con sesión provienen de conversaciones fijadas alguna vez a esta cookie; los invitados anónimos solo se registran como hash de dispositivo (sin correo, IP ni contenido del chat).',
+		everLoginTitle: 'Usuarios con sesión',
+		everGuestTitle: 'Invitados anónimos',
+		emptyEverLogin: 'Aún no hay usuarios con sesión cuya conversación se haya fijado a esta cookie.',
+		emptyEverGuest: 'Aún no hay invitados registrados usando esta cookie.',
+		colDeviceHash: 'Hash de dispositivo',
+		colFirstSeen: 'Primera vez',
+		colLastSeen: 'Última vez',
+		colChats: 'Chats',
 		confirmDelete:
 			'¿Eliminar esta cookie? Si aún hay usuarios asignados, la eliminación se rechaza (409) — quita primero las asignaciones.',
 		confirmDeleteYes: 'Sí, eliminar',

@@ -121,6 +121,9 @@ export const ko: Dict = {
 		deleteError: '채팅을 삭제하지 못했습니다.',
 		freeLimitError: '무료 메시지는 최대 4,000자까지입니다. 더 긴 메시지를 보내려면 VIP로 업그레이드하세요.',
 		rateLimitHint: ' — 로그인하면 주 5,000만 토큰 한도, 또는 VIP로 업그레이드.',
+		guestEphemeralNotice:
+			'게스트 모드: 채팅이 저장되지 않습니다 — 새로고침하면 기록이 사라집니다. 저장하려면 로그인하세요.',
+		guestNoAttachments: '게스트는 첨부파일을 사용할 수 없습니다 — 보내려면 로그인하세요.',
 		streamUnavailable: '이 브라우저에서는 스트리밍을 사용할 수 없습니다.',
 		modelLabel: '모델',
 		deleteChat: '채팅 삭제',

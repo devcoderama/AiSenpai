@@ -368,6 +368,9 @@ export async function getModels(): Promise<Model[]> {
 
 export interface StreamCallbacks {
 	onMeta?: (conversationId: string) => void;
+	/** Tamu ephemeral: id thread upstream untuk dilanjutkan di turn
+	 *  berikut (dikirim client, TIDAK disimpan server). */
+	onThreadId?: (threadId: string) => void;
 	onToken?: (text: string) => void;
 	/** Progres generate media (v1): event SSE `media_progress` dari server. */
 	onMediaProgress?: (info: { kind: 'image' | 'video'; progress: number | null }) => void;
@@ -376,8 +379,24 @@ export interface StreamCallbacks {
 }
 
 /**
+ * Buat id sesi ephemeral baru untuk chat tamu — SATU id per chat tamu
+ * (bukan per turn). Jatah tamu (5 chat baru/30 mnt) dihitung dari id
+ * ini: turn lanjutan dalam sesi yang sama tidak memakan jatah baru.
+ * Id TIDAK disimpan di server sebagai isi — hanya dicatat di
+ * `guest_ephemeral_sessions` sebagai penanda jatah. Hilang saat
+ * refresh (bersama riwayat chat tamu).
+ */
+export function newEphemeralSessionId(): string {
+	return `guest-${crypto.randomUUID()}`;
+}
+
+/**
  * Kirim pesan dengan streaming SSE.
  * Event pertama: `event: meta` berisi {"conversation_id": "..."}.
+ * Tamu ephemeral: meta berisi {"conversation_id":null,"ephemeral":true}
+ * dan server mengirim `event: thread` {"upstream_thread_id": "..."}
+ * sesudah selesai — simpan thread itu dan kirim lagi di turn berikut
+ * supaya thread upstream berlanjut dalam sesi.
  * Lalu chunk OpenAI `data: {"choices":[{"delta":{"content":"..."}}]}`,
  * diakhiri `data: [DONE]`. Jalur media (v1) menyisipkan event
  * `media_progress` {"type":"media_progress","kind":"image"|"video",
@@ -393,6 +412,10 @@ export async function streamChat(
 		attachments?: string[];
 		/** Locale client (id/en/ja/ko/zh/es) — teks balasan/error jalur media. */
 		locale?: string;
+		/** Tamu ephemeral: id sesi chat ini (lihat newEphemeralSessionId). */
+		ephemeral_session_id?: string;
+		/** Tamu ephemeral: thread upstream dari turn sebelumnya. */
+		upstream_thread_id?: string;
 	},
 	cb: StreamCallbacks,
 	fallbackNonStream = true
@@ -424,14 +447,18 @@ export async function streamChat(
 			messages: ChatMessage[];
 			attachments?: string[];
 			locale?: string;
+			ephemeral_session_id?: string;
+			upstream_thread_id?: string;
 		} = body
 	): Promise<boolean> => {
 		try {
 			const data = await apiFetch<{
 				choices: { message: { content: string } }[];
 				conversation_id?: string;
+				upstream_thread_id?: string;
 			}>('/api/chat', { method: 'POST', body: { ...reqBody, stream: false } });
 			if (data.conversation_id && cb.onMeta) cb.onMeta(data.conversation_id);
+			if (data.upstream_thread_id && cb.onThreadId) cb.onThreadId(data.upstream_thread_id);
 			const content = data.choices?.[0]?.message?.content ?? '';
 			if (content && cb.onToken) cb.onToken(content);
 			return content.length > 0;
@@ -521,6 +548,11 @@ export async function streamChat(
 							if (json.conversation_id) {
 								metaId = json.conversation_id;
 								if (cb.onMeta) cb.onMeta(json.conversation_id);
+							}
+						} else if (currentEvent === 'thread') {
+							// Tamu ephemeral: simpan thread untuk turn berikut.
+							if (typeof json.upstream_thread_id === 'string' && cb.onThreadId) {
+								cb.onThreadId(json.upstream_thread_id);
 							}
 						} else if (currentEvent === 'media_progress') {
 							// Jalur media (v1): progres generate, bukan token teks.
