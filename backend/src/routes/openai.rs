@@ -404,22 +404,12 @@ pub async fn chat_completions(
         ));
     }
 
-    // 3. Batas panjang pesan mengikuti paket pemilik key.
-    //    Hasil tool (role "tool") tidak dihitung — itu data dari loop
-    //    agen, bukan input user (kuota token tetap menghitungnya).
-    if let Some(max) = caller.limits.max_message_chars {
-        for m in &req.messages {
-            if m.role == "tool" {
-                continue;
-            }
-            let len = m.content.as_deref().unwrap_or("").chars().count() as i32;
-            if len > max {
-                return Err(AppError::BadRequest(format!(
-                    "pesan terlalu panjang (max {max} karakter untuk paket ini)"
-                )));
-            }
-        }
-    }
+    // 3. /v1 TIDAK punya batas panjang per pesan (keputusan Rams 8 Des
+    //    sore): agen seperti Hermes mengirim system prompt ribuan
+    //    karakter, dan itu wajar. Pembatasnya adalah kuota token
+    //    mingguan pemilik key (langkah 4) — makin panjang request,
+    //    makin cepat kuota habis. Batas 4.000 karakter free tetap
+    //    berlaku di chat web (/api/chat).
 
     // 4. Estimasi token prompt + cek kuota mingguan pemilik key.
     //    History diterjemahkan ke teks upstream (pesan tool /

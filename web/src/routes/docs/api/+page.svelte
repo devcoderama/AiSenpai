@@ -276,7 +276,8 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 		<li><b>Token adalah estimasi AiSenpai</b> (1 token per karakter CJK, 1 token per 4 karakter
 			lain), bukan hitungan resmi upstream — upstream selalu mengembalikan <code>usage: 0</code>.</li>
 		<li><b>Limit mengikuti paket pemilik key</b> (mingguan, reset Senin 00:00 UTC): free 50 juta
-			token, VIP 500 juta token. Pesan free maks 4.000 karakter.</li>
+			token, VIP 500 juta token. Tidak ada batas panjang per pesan di /v1 — batasnya kuota token
+			mingguan (batas 4.000 karakter hanya berlaku di chat web).</li>
 		<li><b>Pakai streaming</b> untuk jawaban panjang — jawaban dikirim bertahap via SSE.</li>
 	</ul>
 
@@ -285,7 +286,7 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 	<table class="params">
 		<thead><tr><th>HTTP</th><th>Code</th><th>Arti</th></tr></thead>
 		<tbody>
-			<tr><td>400</td><td><code>invalid_input</code></td><td>Model tidak ditemukan / belum tersedia, <code>messages</code> kosong, role tak dikenal, pesan terlalu panjang, <code>tools</code> / <code>tool_choice</code> tidak valid (lebih dari 32 tools, nama duplikat, tool tak dikenal).</td></tr>
+			<tr><td>400</td><td><code>invalid_input</code></td><td>Model tidak ditemukan / belum tersedia, <code>messages</code> kosong, role tak dikenal, <code>tools</code> / <code>tool_choice</code> tidak valid (lebih dari 32 tools, nama duplikat, tool tak dikenal).</td></tr>
 			<tr><td>401</td><td><code>unauthorized</code></td><td>Key hilang, salah format, dicabut, atau akun diblokir.</td></tr>
 			<tr><td>404</td><td><code>not_found</code></td><td>Model tidak ada (<code>GET /v1/models/{"{id}"}</code>).</td></tr>
 			<tr><td>429</td><td><code>quota_exceeded</code></td><td>Kuota token mingguan pemilik key habis.</td></tr>

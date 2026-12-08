@@ -1240,13 +1240,16 @@ Modul 10 Fase 2 (client native).
     panggil upstream SEKALI tanpa streaming (parse butuh teks lengkap)
     lalu petakan — stream=true tetap dibalas SSE (chunk dirakit dari
     teks lengkap); estimasi prompt ikut menghitung blok instruksi;
-    hasil tool tidak kena batas panjang pesan (kuota token tetap
-    menghitungnya). TIDAK BERUBAH: `/api/chat`, akuntansi token,
+    tidak ada batas panjang pesan di /v1 — pembatasnya kuota token
+    mingguan (batas 4.000 karakter free dihapus dari /v1 8 Des sore,
+    karena system prompt agen ribuan karakter; batas itu tetap ada
+    di chat web). TIDAK BERUBAH: `/api/chat`, akuntansi token,
     dispatch native/muse2api, installer/nginx. `cargo check` 0/0,
     `cargo test` 104/104 (83 lama + 21 baru); web check 0/0 + build
     lolos; halaman /docs/api diperbarui (§7 baru + contoh Hermes).
-    BELUM di-push; deploy via installer VPS oleh Rams; tes live
-    dengan Hermes masih menunggu.
+    DI-PUSH 8 Des 14:01 (35e40e7); DEPLOY LIVE 14:05; tes live
+    Hermes 14:54 gagal 400 karena batas 4.000 karakter free — batas
+    itu lalu dihapus dari /v1 (perubahan ini, belum di-push).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

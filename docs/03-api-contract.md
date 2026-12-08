@@ -350,6 +350,10 @@ Request persis OpenAI:
 Response persis OpenAI (`chat.completion`, `model:"muse-spark"`,
 `choices[0].message.content`, `usage` berisi **estimasi** kami —
 tulis di docs bahwa ini estimasi). Streaming: SSE seperti OpenAI.
+Tidak ada batas panjang per pesan di /v1 (agen mengirim system
+prompt ribuan karakter); pembatasnya kuota token mingguan pemilik
+key. Batas 4.000 karakter free hanya berlaku di chat web
+(`/api/chat`).
 
 ### Tool calling (emulasi) — `POST /v1/chat/completions`
 Request boleh membawa `tools` (maks 32, bentuk OpenAI:
