@@ -210,6 +210,9 @@
 		inset: 0;
 		z-index: 100;
 		background: rgba(0, 0, 0, 0.5);
+		/* Kaca: halaman di belakang modal ikut ter-blur halus. */
+		-webkit-backdrop-filter: blur(8px) saturate(1.2);
+		backdrop-filter: blur(8px) saturate(1.2);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -221,11 +224,13 @@
 		max-width: 440px;
 		max-height: calc(100dvh - 2rem);
 		overflow-y: auto;
-		background: var(--surface);
+		background: var(--glass-bg-strong);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
 		color: var(--text);
-		border: 1px solid var(--border);
+		border: 1px solid var(--glass-border);
 		border-radius: 16px;
-		box-shadow: var(--shadow-lg);
+		box-shadow: var(--glass-shadow);
 		padding: 2rem 1.75rem 1.5rem;
 	}
 	.close-btn {
@@ -255,9 +260,11 @@
 		gap: 0.6rem;
 		width: 100%;
 		padding: 0.7rem 1rem;
-		border: 1px solid var(--border-strong);
+		border: 1px solid var(--glass-border);
 		border-radius: 999px;
-		background: var(--surface);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
 		font-weight: 500;
 	}
 	.oauth-btn:hover {

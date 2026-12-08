@@ -22,7 +22,7 @@
 		type Model,
 		type Usage
 	} from '$lib/api';
-	import { dict, lang } from '$lib/i18n';
+	import { dict, lang, LOCALES } from '$lib/i18n';
 	import Markdown from '$lib/Markdown.svelte';
 	import { getProfile } from '$lib/profile';
 	import { openLoginModal } from '$lib/ui';
@@ -466,7 +466,7 @@
 		}
 		window.speechSynthesis.cancel();
 		const u = new SpeechSynthesisUtterance(text);
-		u.lang = $lang === 'id' ? 'id-ID' : 'en-US';
+		u.lang = LOCALES[$lang];
 		u.onend = () => {
 			if (readingIndex === i) readingIndex = null;
 		};
@@ -923,7 +923,10 @@
 						{/if}
 					{/each}
 					{#if streaming}
-						<p class="small muted">{$dict.chat.typing}</p>
+						<div class="typing-indicator" role="status" aria-live="polite">
+							<span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+							<span class="typing-text">{$dict.chat.typing}</span>
+						</div>
 					{/if}
 				</div>
 			{/if}
@@ -968,7 +971,11 @@
 	.sidebar {
 		width: 260px;
 		flex-shrink: 0;
-		background: var(--sidebar-bg);
+		/* Kaca: translusen + blur, di atas latar aplikasi. */
+		background: var(--glass-sidebar);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border-right: 1px solid var(--glass-border);
 		display: flex;
 		flex-direction: column;
 		padding: 0.75rem;
@@ -1022,8 +1029,10 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		background: var(--sidebar-hover);
-		border: 1px solid var(--border);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
 		border-radius: 999px;
 		padding: 0.35rem 0.75rem;
 	}
@@ -1115,10 +1124,13 @@
 		border-top: 1px solid var(--border);
 	}
 	.promo-card {
-		background: var(--surface);
-		border: 1px solid var(--border);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
 		border-radius: 14px;
 		padding: 0.85rem;
+		box-shadow: var(--glass-shadow);
 	}
 	.promo-title {
 		font-weight: 700;
@@ -1213,10 +1225,13 @@
 	.popover {
 		position: absolute;
 		z-index: 50;
-		background: var(--surface);
-		border: 1px solid var(--border);
+		/* Kaca: menu/dropdown tetap terbaca — permukaan kuat + blur. */
+		background: var(--glass-bg-strong);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
 		border-radius: 14px;
-		box-shadow: var(--shadow-lg);
+		box-shadow: var(--glass-shadow);
 		padding: 0.4rem;
 		min-width: 200px;
 	}
@@ -1300,6 +1315,11 @@
 		align-items: center;
 		gap: 0.5rem;
 		padding: 0.6rem 0.9rem;
+		/* Kaca: bar atas mengambang di atas konten. */
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border-bottom: 1px solid var(--glass-border);
 	}
 	.title-wrap,
 	.model-wrap {
@@ -1416,6 +1436,85 @@
 		height: 1rem;
 	}
 
+	/* ---------- Indikator mengetik (3 titik memantul + teks shimmer) ---------- */
+	.typing-indicator {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		padding: 0.25rem 0;
+	}
+	.typing-dots {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 1rem;
+	}
+	.typing-dots span {
+		width: 7px;
+		height: 7px;
+		border-radius: 999px;
+		background: var(--muted);
+		animation: typing-bounce 1.2s ease-in-out infinite;
+	}
+	.typing-dots span:nth-child(2) {
+		animation-delay: 0.15s;
+	}
+	.typing-dots span:nth-child(3) {
+		animation-delay: 0.3s;
+	}
+	@keyframes typing-bounce {
+		0%,
+		60%,
+		100% {
+			transform: translateY(0);
+			opacity: 0.45;
+		}
+		30% {
+			transform: translateY(-5px);
+			opacity: 1;
+		}
+	}
+	.typing-text {
+		font-size: 0.85rem;
+		color: var(--muted);
+		/* Shimmer halus: gradasi abu-abu bergerak di atas teks. */
+		background: linear-gradient(
+			90deg,
+			var(--muted) 0%,
+			var(--muted) 40%,
+			var(--text) 50%,
+			var(--muted) 60%,
+			var(--muted) 100%
+		);
+		background-size: 200% 100%;
+		-webkit-background-clip: text;
+		background-clip: text;
+		color: transparent;
+		animation: typing-shimmer 2.4s linear infinite;
+	}
+	@keyframes typing-shimmer {
+		0% {
+			background-position: 100% 0;
+		}
+		100% {
+			background-position: -100% 0;
+		}
+	}
+	/* Hormati prefers-reduced-motion: indikator statis, tanpa animasi. */
+	@media (prefers-reduced-motion: reduce) {
+		.typing-dots span,
+		.typing-text {
+			animation: none;
+		}
+		.typing-dots span {
+			opacity: 0.7;
+		}
+		.typing-text {
+			background: none;
+			color: var(--muted);
+		}
+	}
+
 	/* ---------- Empty state ---------- */
 	.empty {
 		margin: auto;
@@ -1443,10 +1542,13 @@
 	.sugg-pill {
 		display: inline-flex;
 		align-items: center;
-		border: 1px solid var(--border);
+		border: 1px solid var(--glass-border);
 		border-radius: 999px;
-		background: var(--surface);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
 		overflow: hidden;
+		box-shadow: var(--glass-shadow);
 	}
 	.sugg-pill:hover {
 		background: var(--sidebar-hover);
@@ -1471,9 +1573,11 @@
 		justify-content: center;
 		width: 2.1rem;
 		height: 2.1rem;
-		border: 1px solid var(--border);
+		border: 1px solid var(--glass-border);
 		border-radius: 999px;
-		background: var(--surface);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
 		color: var(--muted);
 	}
 	.sugg-more:hover {
@@ -1485,11 +1589,14 @@
 		height: 1.05rem;
 	}
 	.caps-card {
-		background: var(--surface);
-		border: 1px solid var(--border);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
 		border-radius: 14px;
 		padding: 1rem 1.1rem;
 		text-align: left;
+		box-shadow: var(--glass-shadow);
 	}
 	.caps-head {
 		display: flex;
@@ -1524,10 +1631,13 @@
 		display: flex;
 		align-items: flex-end;
 		gap: 0.4rem;
-		background: var(--composer-bg);
-		border: 1px solid var(--border-strong);
+		/* Kaca: composer mengambang di atas daftar pesan. */
+		background: var(--glass-composer);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
 		border-radius: 28px;
-		box-shadow: var(--shadow);
+		box-shadow: var(--glass-shadow);
 		padding: 0.5rem 0.6rem;
 	}
 	.attach-wrap {

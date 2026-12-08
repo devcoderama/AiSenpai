@@ -236,8 +236,10 @@
 	.admin-sidebar {
 		width: 260px;
 		flex-shrink: 0;
-		background: var(--sidebar-bg);
-		border-right: 1px solid var(--border);
+		background: var(--glass-bg-strong);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border-right: 1px solid var(--glass-border);
 		padding: 0.75rem;
 		display: flex;
 		flex-direction: column;
@@ -421,8 +423,10 @@
 		position: sticky;
 		top: 0;
 		z-index: 20;
-		background: var(--bg);
-		border-bottom: 1px solid var(--border);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border-bottom: 1px solid var(--glass-border);
 	}
 	.topbar-title {
 		font-weight: 600;
@@ -489,6 +493,18 @@
 		}
 		.admin-content {
 			padding: 1rem 0.75rem 2.5rem;
+		}
+	}
+
+	/* Fallback kaca: browser tanpa backdrop-filter — sidebar/topbar solid. */
+	@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+		.admin-sidebar {
+			background: var(--sidebar-bg);
+			border-right-color: var(--border);
+		}
+		.admin-topbar {
+			background: var(--bg);
+			border-bottom-color: var(--border);
 		}
 	}
 </style>

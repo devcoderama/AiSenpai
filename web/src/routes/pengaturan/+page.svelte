@@ -26,7 +26,7 @@
 		setFont,
 		type FontChoice
 	} from '$lib/appearance';
-	import { dict, fmtNum, langPref, setLangPref, type LangPref } from '$lib/i18n';
+	import { dict, fmtNum, langPref, LANG_OPTIONS, setLangPref, type LangPref } from '$lib/i18n';
 	import { getProfile, saveProfile, type Profile } from '$lib/profile';
 	import { effectiveTheme, setThemePref, themePref, type ThemePref } from '$lib/theme';
 
@@ -223,9 +223,11 @@
 						value={$langPref}
 						onchange={(e) => setLangPref((e.currentTarget as HTMLSelectElement).value as LangPref)}
 					>
-						<option value="auto">{$dict.settings.langAuto}</option>
-						<option value="id">Bahasa Indonesia</option>
-						<option value="en">English</option>
+						{#each LANG_OPTIONS as opt (opt.value)}
+							<option value={opt.value}>
+								{opt.value === 'auto' ? $dict.settings.langAuto : opt.label}
+							</option>
+						{/each}
 					</select>
 				</div>
 			{/if}
@@ -627,9 +629,12 @@
 		gap: 0.5rem;
 		text-align: left;
 		padding: 0.6rem;
-		border: 1px solid var(--border);
+		border: 1px solid var(--glass-border);
 		border-radius: 14px;
-		background: var(--surface);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		box-shadow: var(--glass-shadow);
 	}
 	.theme-card.selected {
 		outline: 2px solid var(--link);

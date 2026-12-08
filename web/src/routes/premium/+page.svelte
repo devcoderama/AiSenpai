@@ -247,10 +247,12 @@
 		margin: 1rem 0;
 	}
 	.channel {
-		border: 1px solid var(--border-strong);
+		border: 1px solid var(--glass-border);
 		border-radius: 999px;
 		padding: 0.5rem 1rem;
-		background: var(--surface);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
 		font-weight: 600;
 	}
 	.channel.selected {

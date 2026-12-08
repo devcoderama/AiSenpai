@@ -779,6 +779,62 @@ Modul 10 Fase 2 (client native).
     COOKIE_DOMAIN, belum ada loop 6b) — kolom 0003 BELUM masuk
     produksi; jalan berikutnya (inode 377dda7, ada loop 6b) akan
     menerapkannya, dan log pendek baru terasa di jalan sesudahnya.
+23. ✅ UI: animasi mengetik + tema kaca + 4 bahasa baru (8 Des
+    ~09:15–09:30 WIB, lokal saja, BELUM di-push/deploy; permintaan
+    Rams — dikerjakan 2 subagent paralel web/admin, digabung +
+    diverifikasi koordinator):
+    (a) Indikator mengetik (web, `ChatRoom.svelte` ~baris 926):
+    teks polos diganti 3 titik memantul berurutan (delay 0/0,15/0,3
+    dtk, `typing-bounce` 1,2 dtk) + teks `chat.typing` shimmer halus
+    (`typing-shimmer` 2,4 dtk); logika tampil tetap `{#if
+    streaming}`, key tetap dipakai; `prefers-reduced-motion: reduce`
+    mematikan semua animasi (titik statis, teks solid).
+    (b) Tema kaca (web + admin, di atas layout ChatGPT yang sudah
+    ada — layout/struktur TIDAK berubah): token `--glass-*` per
+    tema, `backdrop-filter: blur(16px) saturate(1.4)`, background
+    translusen (sidebar web 0,78 terang / 0,72 gelap, composer
+    0,82, kartu admin 0,72), border 1px opasitas rendah, gradasi
+    ambient monokrom sangat halus; tombol utama + teks bodi tetap
+    solid demi kontras; fallback `@supports not
+    (backdrop-filter: blur(1px))` kembali ke permukaan solid.
+    Kaca diterapkan ke sidebar, top bar, composer, kartu/stat,
+    tabel, modal, dropdown/menu, tombol (web: + LoginModal,
+    Premium; admin: + kartu login, pratinjau tema).
+    (c) Bahasa baru — total 6 di KEDUA app (id, en, ja, ko, zh,
+    es): file `ja.ts`/`ko.ts`/`zh.ts`/`es.ts` per app (`Dict`
+    lengkap, kelengkapan key ditegakkan compiler), `index.ts`
+    diperluas (`LangPref`/`Lang`, `LANG_OPTIONS` label asli
+    日本語/한국어/简体中文/Español, deteksi prefix ja/ko/zh/es/id,
+    fallback en, `LOCALES` id-ID/en-US/ja-JP/ko-KR/zh-CN/es-ES
+    untuk `fmtNum`/`fmtDate`, `<html lang>` mengikuti bahasa
+    aktif), dropdown Pengaturan menampilkan semua 6 bahasa;
+    bonus web: baca-lantang (`u.lang`) kini memakai `LOCALES`
+    agar TTS berbahasa benar.
+    Verifikasi koordinator (mandiri, bukan klaim subagent): web
+    `npm run check` 0 error 0 warning + build lolos; admin sama;
+    Playwright 24/25 (mock API + SSE lambat, dev server lokal) —
+    1 FAIL adalah ekspektasi cek yang salah (konteks locale en-US
+    mendeteksi Inggris dengan benar, bukan bug); indikator 3 titik
+    + animasi `typing-bounce` terukur + jawaban stream muncul;
+    reduced-motion mematikan animasi; kaca terukur
+    (`backdrop-filter` blur di sidebar/composer/kartu, terang +
+    gelap); `overflowX=false` di 390px + 1280px kedua app; ja/zh
+    render CJK + `html lang` benar di beranda/pengaturan/dashboard
+    admin. Screenshot di `/tmp/aisenpai-ui-check/` (ephemeral):
+    `web-typing-indicator.png`, `web-home-{light,dark}-1280.png`,
+    `web-home-light-390.png`, `web-{home,settings}-ja-1280.png`,
+    `web-settings-zh-1280.png`, `admin-dashboard-{light,dark}-1280.png`,
+    `admin-dashboard-light-390.png`, `admin-dashboard-ja-1280.png`.
+    Keterbatasan: terjemahan ja/ko/zh/es buatan agen (bukan native
+    — perlu review penutur asli sebelum dianggap final);
+    `backdrop-filter` blur 16px bisa berat di HP lama (bila lag,
+    turunkan `--glass-blur` ke 8–10px / matikan di mobile);
+    satu string `loadError` sempat muncul di dump `innerText`
+    saat cek zh, tapi re-check langsung (`/pengaturan` cold,
+    zh + id) menunjukkan tidak ada elemen `.error`, tidak ada
+    pageerror, tidak ada respons API gagal — artefak rig, bukan
+    bug aplikasi. Yang BELUM: bukti visual di HP nyata +
+    deploy (Vercel auto-deploy setelah push).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

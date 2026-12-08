@@ -32,6 +32,20 @@
 	--shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.16);
 	--radius: 16px;
 	--radius-sm: 10px;
+
+	/* Kaca (glassmorphism) — permukaan translusen di atas latar, tetap
+	   monokrom ala ChatGPT. Opasitas dijaga tinggi supaya teks bodi/tabel
+	   tetap tajam terbaca; blur hanya mengaburkan apa yang di belakang. */
+	--glass-bg: rgba(255, 255, 255, 0.72);
+	--glass-bg-strong: rgba(255, 255, 255, 0.85);
+	--glass-bg-subtle: rgba(255, 255, 255, 0.55);
+	--glass-border: rgba(255, 255, 255, 0.65);
+	--glass-border-dark: rgba(13, 13, 13, 0.08);
+	--glass-blur: blur(16px) saturate(1.4);
+	--glass-blur-sm: blur(10px) saturate(1.3);
+	--glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 8px 24px rgba(0, 0, 0, 0.08);
+	--ambient: radial-gradient(1200px 500px at 85% -10%, rgba(0, 0, 0, 0.045), transparent 60%),
+		radial-gradient(900px 420px at -10% 0%, rgba(0, 0, 0, 0.03), transparent 55%);
 }
 
 [data-theme='dark'] {
@@ -60,6 +74,19 @@
 	--gold-text: #ffd75e;
 	--shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.3);
 	--shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
+
+	/* Kaca (tema gelap): permukaan lebih gelap + opasitas lebih tinggi
+	   supaya teks tetap kontras di atas latar #212121. */
+	--glass-bg: rgba(42, 42, 42, 0.72);
+	--glass-bg-strong: rgba(42, 42, 42, 0.88);
+	--glass-bg-subtle: rgba(42, 42, 42, 0.55);
+	--glass-border: rgba(255, 255, 255, 0.12);
+	--glass-border-dark: rgba(255, 255, 255, 0.08);
+	--glass-blur: blur(16px) saturate(1.4);
+	--glass-blur-sm: blur(10px) saturate(1.3);
+	--glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
+	--ambient: radial-gradient(1200px 500px at 85% -10%, rgba(255, 255, 255, 0.05), transparent 60%),
+		radial-gradient(900px 420px at -10% 0%, rgba(255, 255, 255, 0.035), transparent 55%);
 }
 
 * {
@@ -73,7 +100,8 @@ body {
 }
 
 body {
-	background: var(--bg);
+	background: var(--ambient), var(--bg);
+	background-attachment: fixed;
 	color: var(--text);
 	font-family:
 		system-ui,
@@ -115,8 +143,10 @@ button {
 	font: inherit;
 	cursor: pointer;
 	color: inherit;
-	background: var(--surface);
-	border: 1px solid var(--border-strong);
+	background: var(--glass-bg);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
+	border: 1px solid var(--glass-border-dark);
 	border-radius: 999px;
 	padding: 0.5rem 1rem;
 }
@@ -141,8 +171,10 @@ textarea,
 select {
 	font: inherit;
 	color: var(--text);
-	background: var(--surface);
-	border: 1px solid var(--border-strong);
+	background: var(--glass-bg-strong);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
+	border: 1px solid var(--glass-border-dark);
 	border-radius: var(--radius-sm);
 	padding: 0.6rem 0.8rem;
 	width: 100%;
@@ -187,9 +219,12 @@ label {
 	text-decoration: none;
 }
 .btn-ghost {
-	background: var(--surface);
+	background: var(--glass-bg);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
 	color: var(--text);
-	border: 1px solid var(--border-strong);
+	border: 1px solid var(--glass-border-dark);
+	box-shadow: var(--glass-shadow);
 }
 .btn-ghost:hover {
 	background: var(--sidebar-hover);
@@ -273,11 +308,14 @@ button.warn {
 }
 
 .card {
-	background: var(--surface);
-	border: 1px solid var(--border);
+	background: var(--glass-bg);
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+	border: 1px solid var(--glass-border);
 	border-radius: var(--radius);
 	padding: 1.25rem;
 	margin-bottom: 1rem;
+	box-shadow: var(--glass-shadow);
 }
 
 .container {
@@ -296,7 +334,9 @@ button.warn {
 
 .error {
 	color: var(--danger);
-	background: var(--danger-bg);
+	background: color-mix(in srgb, var(--danger-bg) 82%, transparent);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
 	border: 1px solid var(--danger-border);
 	border-radius: var(--radius-sm);
 	padding: 0.6rem 0.8rem;
@@ -304,7 +344,9 @@ button.warn {
 }
 .success {
 	color: var(--success);
-	background: var(--success-bg);
+	background: color-mix(in srgb, var(--success-bg) 82%, transparent);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
 	border: 1px solid var(--success-border);
 	border-radius: var(--radius-sm);
 	padding: 0.6rem 0.8rem;
@@ -335,11 +377,14 @@ code {
 	border-radius: 999px;
 }
 
-/* Pil (segmented control) ala ChatGPT. */
+/* Pil (segmented control) ala ChatGPT — wadah kaca, pil aktif solid
+   supaya label yang terpilih tetap tajam. */
 .pill-group {
 	display: inline-flex;
-	background: var(--sidebar-hover);
-	border: 1px solid var(--border);
+	background: var(--glass-bg-subtle);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
+	border: 1px solid var(--glass-border);
 	border-radius: 999px;
 	padding: 3px;
 	gap: 2px;
@@ -358,7 +403,9 @@ code {
 	color: var(--text);
 }
 .pill-group button.active {
-	background: var(--surface);
+	background: var(--glass-bg-strong);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
 	color: var(--text);
 	box-shadow: var(--shadow);
 	font-weight: 600;
@@ -393,8 +440,16 @@ tbody tr:hover {
 	background: var(--sidebar-hover);
 }
 
+/* Wadah tabel: kaca tipis berlapis di dalam kartu — angka dan teks tabel
+   tetap di atas permukaan nyaris solid, bukan di atas blur mentah. */
 .table-wrap {
 	overflow-x: auto;
+	background: var(--glass-bg-subtle);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
+	border: 1px solid var(--glass-border);
+	border-radius: var(--radius-sm);
+	padding: 0.25rem 0.5rem;
 }
 
 .badge {
@@ -458,10 +513,13 @@ tbody tr:hover {
 }
 
 .stat {
-	background: var(--surface);
-	border: 1px solid var(--border);
+	background: var(--glass-bg);
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+	border: 1px solid var(--glass-border);
 	border-radius: var(--radius);
 	padding: 0.9rem 1rem;
+	box-shadow: var(--glass-shadow);
 }
 
 .stat .num {
@@ -548,8 +606,10 @@ tbody tr:hover {
 }
 
 pre.detail {
-	background: var(--surface-2);
-	border: 1px solid var(--border);
+	background: var(--glass-bg-subtle);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
+	border: 1px solid var(--glass-border);
 	border-radius: var(--radius-sm);
 	padding: 0.75rem;
 	overflow-x: auto;
@@ -559,12 +619,15 @@ pre.detail {
 }
 
 .confirm-bar {
-	background: var(--gold-bg);
+	background: color-mix(in srgb, var(--gold-bg) 82%, transparent);
+	-webkit-backdrop-filter: var(--glass-blur-sm);
+	backdrop-filter: var(--glass-blur-sm);
 	border: 1px solid var(--gold-border);
 	border-radius: var(--radius-sm);
 	padding: 0.75rem 1rem;
 	margin: 0.75rem 0;
 	text-align: center;
+	box-shadow: var(--glass-shadow);
 }
 
 .pager {
@@ -590,5 +653,37 @@ pre.detail {
 @media (max-width: 640px) {
 	.container {
 		padding: 1rem 0.75rem 2.5rem;
+	}
+}
+
+/* Fallback: browser tanpa backdrop-filter (lama) — semua permukaan kaca
+   kembali solid supaya teks tetap terbaca, tanpa mengubah layout. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+	button,
+	.btn-ghost,
+	.card,
+	.stat,
+	.table-wrap,
+	pre.detail,
+	.pill-group,
+	.pill-group button.active {
+		background: var(--surface);
+		border-color: var(--border);
+		box-shadow: var(--shadow);
+	}
+	input,
+	textarea,
+	select {
+		background: var(--surface);
+		border-color: var(--border-strong);
+	}
+	.error {
+		background: var(--danger-bg);
+	}
+	.success {
+		background: var(--success-bg);
+	}
+	.confirm-bar {
+		background: var(--gold-bg);
 	}
 }

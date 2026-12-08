@@ -175,10 +175,12 @@
 	.login-card {
 		width: 100%;
 		max-width: 440px;
-		background: var(--surface);
-		border: 1px solid var(--border);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
 		border-radius: 16px;
-		box-shadow: var(--shadow-lg);
+		box-shadow: var(--glass-shadow), var(--shadow-lg);
 		padding: 2rem 1.75rem 1.5rem;
 	}
 	.login-card h2 {
@@ -203,9 +205,11 @@
 		gap: 0.6rem;
 		width: 100%;
 		padding: 0.7rem 1rem;
-		border: 1px solid var(--border-strong);
+		border: 1px solid var(--glass-border-dark);
 		border-radius: 999px;
-		background: var(--surface);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur-sm);
+		backdrop-filter: var(--glass-blur-sm);
 		font-weight: 500;
 		color: var(--text);
 	}
@@ -255,5 +259,13 @@
 	.oauth-note {
 		margin: 1.25rem 0 0;
 		line-height: 1.5;
+	}
+
+	@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+		.login-card,
+		.oauth-btn {
+			background: var(--surface);
+			border-color: var(--border);
+		}
 	}
 </style>
