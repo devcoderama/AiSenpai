@@ -78,6 +78,10 @@ pub enum MediaError {
     Timeout,
     /// Kredensial/HTTP upstream bermasalah (401/403 saat buat task).
     Unavailable(String),
+    /// Model menolak generate media (teks balasan, bukan media) —
+    /// video/gambar tidak tersedia untuk akun/wilayah ini;
+    /// retry tidak membantu.
+    NotAvailable(String),
 }
 
 impl MediaError {
@@ -87,6 +91,7 @@ impl MediaError {
             MediaError::Failed(_) => MediaFailure::Failed,
             MediaError::Timeout => MediaFailure::Timeout,
             MediaError::Unavailable(_) => MediaFailure::Unavailable,
+            MediaError::NotAvailable(_) => MediaFailure::NotAvailable,
         }
     }
 }
@@ -98,6 +103,9 @@ impl std::fmt::Display for MediaError {
             MediaError::Failed(m) => write!(f, "generate gagal: {m}"),
             MediaError::Timeout => write!(f, "generate timeout"),
             MediaError::Unavailable(m) => write!(f, "layanan media tidak tersedia: {m}"),
+            MediaError::NotAvailable(m) => {
+                write!(f, "media tidak tersedia untuk akun ini: {m}")
+            }
         }
     }
 }
@@ -495,6 +503,14 @@ impl Muse2ApiMedia {
                         .as_ref()
                         .map(|e| e.to_string())
                         .unwrap_or_default();
+                    // Penolakan model ("Model generated no media, only
+                    // text: ..." — penanda kanonis MuseModelRefusalError
+                    // di muse2api): media tidak tersedia untuk akun/
+                    // wilayah ini; retry tidak membantu -> pesan jujur,
+                    // bukan "coba lagi" (8 Des 2026: video live gagal).
+                    if detail.to_lowercase().contains("generated no media") {
+                        return Err(MediaError::NotAvailable(detail));
+                    }
                     return Err(MediaError::Failed(format!(
                         "task gagal{}{}",
                         if detail.is_empty() { "" } else { ": " },
@@ -676,6 +692,9 @@ mod e2e_tests {
         s.video_polls += 1;
         if s.mode == "fail" {
             return Json(json!({"task_id": "vid-1", "status": "failed", "error": "boom"}));
+        }
+        if s.mode == "refused" {
+            return Json(json!({"task_id": "vid-1", "status": "failed", "error": "Model generated no media, only text: Video-nya nggak bisa dibuat, pembuatan video nggak tersedia untuk akun ini di negara/wilayah kamu."}));
         }
         if s.video_polls < 2 {
             Json(json!({"task_id": "vid-1", "status": "running", "progress": 50}))
@@ -1223,6 +1242,28 @@ mod e2e_tests {
             assert!(body.contains("halo"), "jawaban mock chat: {body}");
             assert!(!body.contains("media_progress"), "non-media tanpa progres: {body}");
             assert!(!body.contains("Ini gambarnya."), "non-media tanpa balasan media: {body}");
+
+            // 6. Video ditolak model (akun/wilayah tak ada akses video)
+            // -> pesan jujur tanpa "coba lagi", tanpa lampiran.
+            {
+                let mut s = mock_state.lock().unwrap();
+                s.mode = "refused".to_string();
+                s.video_polls = 0;
+            }
+            let (st, body) = post_chat(
+                &http,
+                &base,
+                "media-dev-6",
+                "buatkan video kucing menari",
+            )
+            .await;
+            assert_eq!(st, 200, "chat video ditolak harus tetap 200: {body}");
+            assert!(
+                body.contains("Pembuatan video belum tersedia untuk akun ini. Gambar tetap bisa dibuat."),
+                "teks error penolakan video: {body}"
+            );
+            assert!(!body.contains("Coba lagi"), "tanpa ajakan coba lagi: {body}");
+            assert!(body.contains("[DONE]"), "stream ditolak harus [DONE]: {body}");
 
             mock_handle.abort();
         })

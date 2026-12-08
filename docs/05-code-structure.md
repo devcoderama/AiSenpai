@@ -1136,6 +1136,20 @@ Modul 10 Fase 2 (client native).
     test baru `deteksi_kata_pengisi_lagi_dong`; `cargo test`
     83/83, `cargo check` 0/0. Hanya `media_intent.rs` +
     docs/03 + butir ini yang berubah; BELUM di-push.
+    Perbaikan pesan error video 8 Des ~12:12 WIB (go-ahead Rams
+    "Perbaiki pesan error video"): penolakan model ("Model
+    generated no media, only text" — penanda kanonis
+    MuseModelRefusalError di muse2api) kini dipetakan ke
+    `MediaFailure::NotAvailable` (baru) — video: "Pembuatan
+    video belum tersedia untuk akun ini. Gambar tetap bisa
+    dibuat." (6 bahasa, tanpa "coba lagi"); penyebab live:
+    log VPS 12:11 WIB membuktikan model muse.ai menolak video
+    ("tidak tersedia untuk akun ini di negara/wilayah kamu...
+    batasan permanen") — akun upstream tak ada akses video.
+    Mock mode "refused" + kasus e2e 6; `cargo test` 83/83,
+    `cargo check` 0/0. Hanya `media_intent.rs` +
+    `muse2api_media.rs` + docs/03 + butir ini yang berubah;
+    BELUM di-push.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

@@ -54,6 +54,9 @@ pub enum MediaFailure {
     Timeout,
     /// Layanan media tidak tersedia (mis. kredensial upstream bermasalah).
     Unavailable,
+    /// Model menolak generate (balasan teks, bukan media) — mis.
+    /// video tidak tersedia untuk akun/wilayah ini; retry tidak membantu.
+    NotAvailable,
 }
 
 /// Kata yang membatalkan deteksi: pesan MEMBAHAS media, bukan MEMINTA
@@ -457,6 +460,40 @@ pub fn failure_text(failure: MediaFailure, kind: &MediaKind, locale: &str) -> &'
         (MediaFailure::Unavailable, _, "es") => {
             "El servicio de medios tiene problemas; el administrador lo está revisando."
         }
+        (MediaFailure::NotAvailable, MediaKind::Video, "id") => {
+            "Pembuatan video belum tersedia untuk akun ini. Gambar tetap bisa dibuat."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Video, "en") => {
+            "Video generation isn't available for this account. Images still work."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Video, "ja") => {
+            "このアカウントでは動画生成を利用できません。画像は作れます。"
+        }
+        (MediaFailure::NotAvailable, MediaKind::Video, "ko") => {
+            "이 계정에서는 동영상 생성을 사용할 수 없습니다. 이미지는 만들 수 있습니다."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Video, "zh") => {
+            "此账号暂不支持视频生成，但可以生成图片。"
+        }
+        (MediaFailure::NotAvailable, MediaKind::Video, "es") => {
+            "La generación de vídeos no está disponible para esta cuenta. Las imágenes sí se pueden crear."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Image, "id") => {
+            "Pembuatan gambar tidak tersedia untuk akun ini saat ini."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Image, "en") => {
+            "Image generation isn't available for this account right now."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Image, "ja") => {
+            "このアカウントでは現在画像生成を利用できません。"
+        }
+        (MediaFailure::NotAvailable, MediaKind::Image, "ko") => {
+            "이 계정에서는 현재 이미지 생성을 사용할 수 없습니다."
+        }
+        (MediaFailure::NotAvailable, MediaKind::Image, "zh") => "此账号目前暂不支持图片生成。",
+        (MediaFailure::NotAvailable, MediaKind::Image, "es") => {
+            "La generación de imágenes no está disponible para esta cuenta por ahora."
+        }
         (MediaFailure::Failed, MediaKind::Image, "id") => {
             "Maaf, gambar tidak bisa dibuat. Coba lagi."
         }
@@ -659,6 +696,7 @@ mod tests {
                 MediaFailure::Failed,
                 MediaFailure::Timeout,
                 MediaFailure::Unavailable,
+                MediaFailure::NotAvailable,
             ] {
                 assert!(!failure_text(f, &MediaKind::Image, loc).is_empty());
                 assert!(!failure_text(f, &MediaKind::Video, loc).is_empty());
@@ -666,6 +704,14 @@ mod tests {
         }
         assert_eq!(reply_text(&MediaKind::Image, "id"), "Ini gambarnya.");
         assert_eq!(reply_text(&MediaKind::Video, "id"), "Ini videonya.");
+        assert_eq!(
+            failure_text(MediaFailure::NotAvailable, &MediaKind::Video, "id"),
+            "Pembuatan video belum tersedia untuk akun ini. Gambar tetap bisa dibuat."
+        );
+        assert_eq!(
+            failure_text(MediaFailure::NotAvailable, &MediaKind::Image, "id"),
+            "Pembuatan gambar tidak tersedia untuk akun ini saat ini."
+        );
         assert_eq!(locale2("en-US"), "en");
         assert_eq!(locale2("xx"), "id");
     }

@@ -219,7 +219,11 @@ Request:
   balasan tak terduga / file tidak valid → "Maaf, gambar tidak bisa
   dibuat. Coba lagi."; timeout → "Pembuatan gambar memakan waktu
   terlalu lama. Coba lagi."; 401/403 → "Layanan media sedang
-  bermasalah, admin sedang memperbaikinya." Chat TIDAK PERNAH gantung
+  bermasalah, admin sedang memperbaikinya."; model menolak generate
+  (penanda kanonis muse2api "Model generated no media, only text")
+  → "Pembuatan video belum tersedia untuk akun ini. Gambar tetap
+  bisa dibuat." (tanpa "coba lagi" — penolakan akun/wilayah permanen;
+  perbaikan 8 Des 2026 sesudah video live gagal di 40%). Chat TIDAK PERNAH gantung
   / crash karena media. Pemeriksaan kuota/limit yang SUDAH ADA di jalur
   chat (batas pesan, jatah tamu 5/30 mnt, kuota mingguan) jalan SEBELUM
   generate; pemakaian token dihitung dari estimasi teks balasan
