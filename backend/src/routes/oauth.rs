@@ -299,11 +299,66 @@ fn target_from_error_state(secret: &str, state_param: Option<&str>) -> OAuthTarg
         .unwrap_or_default()
 }
 
+/// User-Agent untuk semua panggilan server-to-server OAuth (Google +
+/// GitHub: tukar kode, profil, email). WAJIB: `api.github.com`
+/// menolak request tanpa User-Agent dengan 403 + body HTML — 8 Des
+/// 2026 login GitHub live gagal dengan "error decoding response body"
+/// karena `.json()` dipanggil ke body HTML itu. reqwest 0.12 TIDAK
+/// mengirim UA bawaan, jadi disetel eksplisit di sini.
+pub const OAUTH_USER_AGENT: &str = "AiSenpai/1.0 (+https://app-premium.my.id)";
+
 fn http_client() -> AppResult<reqwest::Client> {
     reqwest::Client::builder()
+        .user_agent(OAUTH_USER_AGENT)
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| AppError::Internal(format!("gagal siapkan HTTP client: {e}")))
+}
+
+/// Baca body JSON dari provider OAuth. Bila status HTTP bukan sukses,
+/// JANGAN langsung `.json()` (body error bisa berupa HTML — itulah
+/// yang dulu menghasilkan "error decoding response body" yang tidak
+/// memberi tahu apa-apa): baca body sebagai teks, batasi 500 karakter,
+/// tulis status + cuplikan ke log, lalu kembalikan error yang menyebut
+/// provider + status HTTP. Isi body TIDAK dibocorkan ke pesan error
+/// yang dilihat user.
+async fn baca_json_provider(
+    resp: reqwest::Response,
+    provider: &str,
+    langkah: &str,
+) -> AppResult<serde_json::Value> {
+    let status = resp.status();
+    if !status.is_success() {
+        let cuplikan: String = resp.text().await.unwrap_or_default().chars().take(500).collect();
+        tracing::warn!("{provider} menolak {langkah}: HTTP {status} — {cuplikan}");
+        return Err(AppError::Internal(format!(
+            "{provider} menolak {langkah}: HTTP {status}"
+        )));
+    }
+    resp.json().await.map_err(|e| {
+        AppError::Internal(format!("jawaban {langkah} {provider} tidak valid: {e}"))
+    })
+}
+
+/// Pilih email dari daftar `/user/emails` GitHub: primary + verified
+/// dulu, lalu verified saja. Dipakai bila `/user` mengembalikan
+/// email null (privat).
+fn pilih_email_terverifikasi(emails: &[serde_json::Value]) -> Option<String> {
+    let picked = emails
+        .iter()
+        .find(|e| {
+            e.get("primary").and_then(|v| v.as_bool()) == Some(true)
+                && e.get("verified").and_then(|v| v.as_bool()) == Some(true)
+        })
+        .or_else(|| {
+            emails
+                .iter()
+                .find(|e| e.get("verified").and_then(|v| v.as_bool()) == Some(true))
+        });
+    picked
+        .and_then(|e| e.get("email"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -358,7 +413,7 @@ pub async fn google_callback(
 
     // 1. Tukar code -> access token (server-to-server).
     let client = http_client()?;
-    let token: serde_json::Value = client
+    let resp = client
         .post(&cfg.token_url)
         .form(&[
             ("code", code.as_str()),
@@ -369,10 +424,8 @@ pub async fn google_callback(
         ])
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("gagal tukar kode Google: {e}")))?
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("jawaban token Google tidak valid: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("gagal tukar kode Google: {e}")))?;
+    let token: serde_json::Value = baca_json_provider(resp, "Google", "tukar kode").await?;
     let access_token = token
         .get("access_token")
         .and_then(|v| v.as_str())
@@ -388,15 +441,13 @@ pub async fn google_callback(
         })?;
 
     // 2. Ambil profil: sub + email terverifikasi + nama.
-    let profile: serde_json::Value = client
+    let resp = client
         .get(&cfg.userinfo_url)
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("gagal ambil profil Google: {e}")))?
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("jawaban profil Google tidak valid: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("gagal ambil profil Google: {e}")))?;
+    let profile: serde_json::Value = baca_json_provider(resp, "Google", "profil").await?;
     let email = profile
         .get("email")
         .and_then(|v| v.as_str())
@@ -465,7 +516,7 @@ pub async fn github_callback(
 
     // 1. Tukar code -> access token (GitHub minta Accept: application/json).
     let client = http_client()?;
-    let token: serde_json::Value = client
+    let resp = client
         .post(&cfg.token_url)
         .header("Accept", "application/json")
         .form(&[
@@ -476,10 +527,8 @@ pub async fn github_callback(
         ])
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("gagal tukar kode GitHub: {e}")))?
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("jawaban token GitHub tidak valid: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("gagal tukar kode GitHub: {e}")))?;
+    let token: serde_json::Value = baca_json_provider(resp, "GitHub", "tukar kode").await?;
     let access_token = token
         .get("access_token")
         .and_then(|v| v.as_str())
@@ -496,16 +545,14 @@ pub async fn github_callback(
 
     // 2. Ambil profil. Email sering null di /user (privat) — ambil dari
     //    /user/emails: yang primary + verified.
-    let profile: serde_json::Value = client
+    let resp = client
         .get(&cfg.userinfo_url)
         .bearer_auth(access_token)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("gagal ambil profil GitHub: {e}")))?
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("jawaban profil GitHub tidak valid: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("gagal ambil profil GitHub: {e}")))?;
+    let profile: serde_json::Value = baca_json_provider(resp, "GitHub", "profil").await?;
     let github_id = profile
         .get("id")
         .and_then(|v| v.as_i64())
@@ -516,33 +563,17 @@ pub async fn github_callback(
         .map(|s| s.to_string());
     if email.is_none() {
         if let Some(emails_url) = &cfg.emails_url {
-            let emails: serde_json::Value = client
+            let resp = client
                 .get(emails_url)
                 .bearer_auth(access_token)
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
-                .map_err(|e| AppError::Internal(format!("gagal ambil email GitHub: {e}")))?
-                .json()
-                .await
-                .map_err(|e| {
-                    AppError::Internal(format!("jawaban email GitHub tidak valid: {e}"))
-                })?;
+                .map_err(|e| AppError::Internal(format!("gagal ambil email GitHub: {e}")))?;
+            let emails: serde_json::Value =
+                baca_json_provider(resp, "GitHub", "email").await?;
             let list = emails.as_array().cloned().unwrap_or_default();
-            let picked = list
-                .iter()
-                .find(|e| {
-                    e.get("primary").and_then(|v| v.as_bool()) == Some(true)
-                        && e.get("verified").and_then(|v| v.as_bool()) == Some(true)
-                })
-                .or_else(|| {
-                    list.iter()
-                        .find(|e| e.get("verified").and_then(|v| v.as_bool()) == Some(true))
-                });
-            email = picked
-                .and_then(|e| e.get("email"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            email = pilih_email_terverifikasi(&list);
         }
     }
     let email = email.ok_or_else(|| {
@@ -716,5 +747,170 @@ mod tests {
             oauth_error_url("https://app-premium.my.id", "akun_diblokir"),
             "https://app-premium.my.id/masuk?oauth=akun_diblokir"
         );
+    }
+
+    // ---- User-Agent + baca_json_provider (bug login GitHub 8 Des 2026) ----
+
+    /// Dummy server kecil yang merekam header User-Agent tiap request.
+    /// Membuktikan `http_client()` mengirim UA di semua panggilan OAuth
+    /// (tukar kode + profil + email) — tanpa UA, api.github.com menolak
+    /// dengan 403 HTML.
+    async fn jalankan_dummy_ua(
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) -> u16 {
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::Router;
+
+        async fn catat(
+            State(seen): State<std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>>,
+            method: axum::http::Method,
+            uri: axum::http::Uri,
+            headers: HeaderMap,
+        ) -> (StatusCode, String) {
+            let ua = headers
+                .get(axum::http::header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("<tanpa UA>")
+                .to_string();
+            seen.lock()
+                .unwrap()
+                .push((format!("{} {}", method, uri.path()), ua));
+            (StatusCode::OK, "{\"ok\":true}".to_string())
+        }
+
+        let app = Router::new()
+            .route("/token", post(catat))
+            .route("/user", get(catat))
+            .route("/user/emails", get(catat))
+            .with_state(seen);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        port
+    }
+
+    /// Dummy server yang selalu menjawab status + body tetap.
+    async fn jalankan_dummy_tetap(status: axum::http::StatusCode, body: &'static str) -> u16 {
+        use axum::routing::get;
+        use axum::Router;
+        let app = Router::new().route("/user", get(move || async move { (status, body) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn user_agent_terkirim_di_semua_panggilan_oauth() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = jalankan_dummy_ua(seen.clone()).await;
+        let base = format!("http://127.0.0.1:{port}");
+        let client = http_client().unwrap();
+        // Tukar kode (POST) + profil (GET) + email (GET) — pola GitHub;
+        // Google memakai pola yang sama lewat http_client().
+        client.post(format!("{base}/token")).send().await.unwrap();
+        client.get(format!("{base}/user")).send().await.unwrap();
+        client
+            .get(format!("{base}/user/emails"))
+            .send()
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "semua panggilan harus tercatat: {seen:?}");
+        for (rute, ua) in seen.iter() {
+            assert_eq!(
+                ua, OAUTH_USER_AGENT,
+                "UA di {rute} harus {OAUTH_USER_AGENT}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn jawaban_403_html_dilaporkan_dengan_status() {
+        // Persis respons api.github.com tanpa UA: 403 + body HTML.
+        // "RAHASIA-BODY" adalah penanda isi body — tidak boleh bocor
+        // ke pesan error (kata "Forbidden" di pesan berasal dari
+        // frasa alasan status HTTP itu sendiri, bukan dari body).
+        let port = jalankan_dummy_tetap(
+            axum::http::StatusCode::FORBIDDEN,
+            "<html><body>RAHASIA-BODY-123</body></html>",
+        )
+        .await;
+        let resp = http_client()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/user"))
+            .send()
+            .await
+            .unwrap();
+        let err = baca_json_provider(resp, "GitHub", "profil")
+            .await
+            .unwrap_err();
+        match err {
+            AppError::Internal(ref m) => {
+                assert_eq!(m, "GitHub menolak profil: HTTP 403 Forbidden");
+                assert!(
+                    !m.contains("RAHASIA-BODY"),
+                    "isi body tidak boleh bocor ke user: {m}"
+                );
+                assert!(
+                    !m.to_lowercase().contains("decod"),
+                    "jangan lagi decode error polos: {m}"
+                );
+            }
+            other => panic!("harusnya Internal, dapat: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn jawaban_200_json_tetap_dibaca() {
+        let port = jalankan_dummy_tetap(axum::http::StatusCode::OK, "{\"id\":123}").await;
+        let resp = http_client()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/user"))
+            .send()
+            .await
+            .unwrap();
+        let v = baca_json_provider(resp, "GitHub", "profil").await.unwrap();
+        assert_eq!(v.get("id").and_then(|x| x.as_i64()), Some(123));
+    }
+
+    #[test]
+    fn pilih_email_terverifikasi_utamakan_primary() {
+        let list = vec![
+            serde_json::json!({"email": "a@contoh.id", "primary": false, "verified": true}),
+            serde_json::json!({"email": "b@contoh.id", "primary": true, "verified": true}),
+        ];
+        assert_eq!(
+            pilih_email_terverifikasi(&list).as_deref(),
+            Some("b@contoh.id")
+        );
+    }
+
+    #[test]
+    fn pilih_email_terverifikasi_fallback_verified_saja() {
+        let list = vec![
+            serde_json::json!({"email": "a@contoh.id", "primary": true, "verified": false}),
+            serde_json::json!({"email": "b@contoh.id", "primary": false, "verified": true}),
+        ];
+        assert_eq!(
+            pilih_email_terverifikasi(&list).as_deref(),
+            Some("b@contoh.id")
+        );
+    }
+
+    #[test]
+    fn pilih_email_terverifikasi_kosong_bila_tak_ada_yang_verified() {
+        let list = vec![
+            serde_json::json!({"email": "a@contoh.id", "primary": true, "verified": false}),
+        ];
+        assert_eq!(pilih_email_terverifikasi(&list), None);
+        let kosong: Vec<serde_json::Value> = vec![];
+        assert_eq!(pilih_email_terverifikasi(&kosong), None);
     }
 }

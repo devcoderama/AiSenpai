@@ -68,6 +68,14 @@ Callback: `GET /api/auth/google/callback?code=...` (sama untuk GitHub) —
 tukar code -> userinfo -> cari/buat user + identity -> balas
 sesuai target (cookie + redirect tanpa fragment untuk web; access +
 refresh token di fragment URL untuk admin).
+Catatan: semua panggilan server-to-server OAuth mengirim
+`User-Agent: AiSenpai/1.0 (+https://app-premium.my.id)` — WAJIB
+untuk GitHub: `api.github.com` menolak request tanpa User-Agent
+dengan 403 + body HTML (tanpanya login GitHub gagal 8 Des 2026
+dengan "error decoding response body"). Respons provider yang
+statusnya bukan sukses dilaporkan dengan provider + status HTTP-nya
+(mis. "GitHub menolak profil: HTTP 403"); cuplikan body hanya masuk
+log server (maks 500 karakter), tidak dibocorkan ke user.
 Bila user menolak OAuth di provider: redirect ke
 `{origin target}/masuk?oauth=ditolak`; bila akun diblokir:
 `{origin target}/masuk?oauth=akun_diblokir`.

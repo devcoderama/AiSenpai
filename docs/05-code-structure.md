@@ -738,6 +738,30 @@ Modul 10 Fase 2 (client native).
     lisan agen) — tidak ada yang perlu dikoreksi di docs.
     Yang BELUM: deploy VPS (installer baru + push).
 
+21. ✅ Perbaiki login GitHub — User-Agent OAuth + cek status sebelum
+    `.json()` (8 Des ~08:47 WIB, lokal saja, BELUM di-push/deploy):
+    akar masalah: `http_client()` di `routes/oauth.rs` tidak menyetel
+    User-Agent dan reqwest 0.12 tidak mengirim UA bawaan, sementara
+    `api.github.com` menolak request tanpa UA dengan 403 + body HTML
+    — `.json()` ke body HTML itu menghasilkan "error decoding
+    response body" yang Rams lihat live 8 Des ~08:43 WIB di callback
+    GitHub (login Google tidak kena: googleapis.com tidak mewajibkan
+    UA). Perbaikan: konstanta `OAUTH_USER_AGENT`
+    `AiSenpai/1.0 (+https://app-premium.my.id)` disetel di
+    `http_client()` (dipakai semua panggilan Google + GitHub: tukar
+    kode, profil, email); helper baru `baca_json_provider()` memeriksa
+    status HTTP dulu — bila bukan sukses, log status + cuplikan body
+    (maks 500 karakter) via tracing lalu kembalikan error yang
+    menyebut provider + status (mis. "GitHub menolak profil: HTTP
+    403"), tanpa membocorkan isi body ke user; logika pilih email
+    `/user/emails` (primary + verified, lalu verified saja) dipindah
+    ke fungsi murni `pilih_email_terverifikasi()`. Verifikasi:
+    `cargo check` 0 error 0 warning, `cargo test` 63/63 (57 lama + 6
+    baru: UA terkirim di POST token + GET profil + GET email dummy,
+    403 HTML dilaporkan dengan status 403, 200 JSON tetap dibaca,
+    3 kasus pilih email). Yang BELUM: bukti live — login GitHub
+    dengan akun Rams sesudah deploy.
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 - Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.
