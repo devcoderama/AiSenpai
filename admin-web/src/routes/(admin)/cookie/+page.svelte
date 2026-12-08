@@ -165,7 +165,14 @@
 									<br /><span class="muted" style="font-size: 0.8rem;">{c.last_error}</span>
 								{/if}
 							</td>
-							<td><span class="badge badge-{c.status}">{statusLabel(c.status)}</span></td>
+							<td>
+							<span class="badge badge-{c.status}">{statusLabel(c.status)}</span>
+							{#if c.expires_soon}
+								<span class="badge badge-rate_limited" title={$dict.cookies.expirySoonHint}
+									>{$dict.cookies.expirySoon}</span
+								>
+							{/if}
+						</td>
 							<td class="muted" style="font-size: 0.85rem;">
 								{c.cookie_names.join(', ') || '—'}
 							</td>

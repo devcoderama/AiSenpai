@@ -8,9 +8,7 @@
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
-/// User-Agent Chrome 135 di Linux (meniru browser, sesuai §1.2).
-pub const CHROME_UA: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+use super::browser_headers::browser_headers;
 
 /// Hasil probe GET /api/session (+ wake bila perlu).
 #[derive(Debug, Clone, Default)]
@@ -23,6 +21,11 @@ pub struct SessionProbe {
     pub vm_state: Option<String>,
     /// Respons membawa Set-Cookie (rotasi mungkin terjadi — §6.4 desain).
     pub rotation_noted: bool,
+    /// Baris `Set-Cookie` mentah dari respons (untuk auto-rotasi, §16).
+    /// MENGANDUNG NILAI COOKIE — hanya dipakai in-memory untuk merge,
+    /// TIDAK PERNAH di-log, TIDAK PERNAH masuk respons API, TIDAK
+    /// PERNAH di-derive ke string debug yang dicetak.
+    pub set_cookies: Vec<String>,
     pub http_status: Option<u16>,
     /// Pesan error tanpa nilai cookie (untuk last_error / respons API).
     pub error: Option<String>,
@@ -37,16 +40,18 @@ struct SessionBody {
     vm_state: Option<String>,
 }
 
+/// Header probe sesi: fingerprint browser bersama
+/// (`browser_headers` — Brave/macOS dari tangkapan Rams) + header
+/// spesifik endpoint ini (`Origin`, `Referer`, `Cookie`).
 fn session_headers(cookie_header: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("User-Agent", CHROME_UA.to_string()),
-        ("Origin", "https://muse.ai".to_string()),
-        ("Referer", "https://muse.ai/thread/new".to_string()),
-        ("Sec-Fetch-Site", "same-origin".to_string()),
-        ("Sec-Fetch-Mode", "cors".to_string()),
-        ("Sec-Fetch-Dest", "empty".to_string()),
-        ("Cookie", cookie_header.to_string()),
-    ]
+    let mut headers: Vec<(&'static str, String)> = browser_headers()
+        .into_iter()
+        .map(|(k, v)| (k, v.to_string()))
+        .collect();
+    headers.push(("Origin", "https://muse.ai".to_string()));
+    headers.push(("Referer", "https://muse.ai/thread/new".to_string()));
+    headers.push(("Cookie", cookie_header.to_string()));
+    headers
 }
 
 /// GET /api/session sekali (tanpa wake). Dipakai internal oleh
@@ -70,11 +75,21 @@ pub async fn probe_once(
         }
     };
     let http_status = resp.status().as_u16();
-    let rotation_noted = resp.headers().contains_key("set-cookie");
+    // Kumpulkan SEMUA baris Set-Cookie (satu header per baris — tidak
+    // ada masalah koma di tanggal Expires). Nilai hanya dipakai
+    // in-memory untuk auto-rotasi (§16), tidak pernah di-log.
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+        .collect();
+    let rotation_noted = !set_cookies.is_empty();
     if resp.status() == StatusCode::UNAUTHORIZED {
         return SessionProbe {
             http_status: Some(http_status),
             rotation_noted,
+            set_cookies,
             error: Some("sesi mati (401 dari muse.ai)".to_string()),
             ..Default::default()
         };
@@ -83,6 +98,7 @@ pub async fn probe_once(
         return SessionProbe {
             http_status: Some(http_status),
             rotation_noted,
+            set_cookies,
             error: Some("akses ditolak muse.ai (403, kemungkinan region/egress diblokir)".to_string()),
             ..Default::default()
         };
@@ -91,6 +107,7 @@ pub async fn probe_once(
         return SessionProbe {
             http_status: Some(http_status),
             rotation_noted,
+            set_cookies,
             error: Some(format!("muse.ai menjawab HTTP {http_status}")),
             ..Default::default()
         };
@@ -101,6 +118,7 @@ pub async fn probe_once(
             return SessionProbe {
                 http_status: Some(http_status),
                 rotation_noted,
+                set_cookies,
                 error: Some(format!("respons /api/session bukan JSON yang dikenal: {e}")),
                 ..Default::default()
             };
@@ -113,6 +131,7 @@ pub async fn probe_once(
         vm_id: body.vm_id,
         vm_state: body.vm_state,
         rotation_noted,
+        set_cookies,
         http_status: Some(http_status),
         error: if alive {
             None
@@ -176,6 +195,7 @@ pub async fn probe_session(
     probe.vm_id = recheck.vm_id;
     probe.status = recheck.status;
     probe.rotation_noted = probe.rotation_noted || recheck.rotation_noted;
+    probe.set_cookies.extend(recheck.set_cookies);
     probe.error = recheck.error;
     probe
 }

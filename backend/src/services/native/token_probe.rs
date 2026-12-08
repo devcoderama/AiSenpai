@@ -29,6 +29,8 @@
 use reqwest::Client;
 use serde::Serialize;
 
+use super::browser_headers::browser_headers;
+
 /// URL default probe (POST ke root muse.ai — Server Action, bukan API).
 pub const TOKEN_PROBE_URL: &str = "https://muse.ai/";
 /// ID Server Action yang mengembalikan info langganan (teramati 8 Des
@@ -36,8 +38,6 @@ pub const TOKEN_PROBE_URL: &str = "https://muse.ai/";
 pub const TOKEN_PROBE_NEXT_ACTION: &str = "406cd44441421b58cea8309747129141947de9f499";
 /// ID deployment muse.ai saat observasi (teramati 8 Des 2026 — rapuh).
 pub const TOKEN_PROBE_DEPLOYMENT_ID: &str = "dpl_7YPDGj9jaSteMezUq5CcejifZT4i";
-/// User-Agent yang teramati saat observasi (Chrome 155, macOS).
-pub const TOKEN_PROBE_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
 
 /// Status hasil probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -192,23 +192,21 @@ pub async fn check_token_balance(
     cookie_header: &str,
 ) -> TokenBalance {
     let url = url_override.unwrap_or(TOKEN_PROBE_URL);
-    let resp = match client
-        .post(url)
-        .header("User-Agent", TOKEN_PROBE_UA)
+    // Fingerprint browser bersama (Brave/macOS, tangkapan Rams) +
+    // header spesifik endpoint ini (Accept/Content-Type RSC,
+    // next-action, x-deployment-id, Origin, Referer, Cookie).
+    // Catatan: accept-language lama di sini "en-US,en;q=0.8" — sudah
+    // diseragamkan ke "en-US,en;q=0.9" dari tangkapan (browser_headers).
+    let mut req = client.post(url);
+    for (k, v) in browser_headers() {
+        req = req.header(k, v);
+    }
+    let resp = match req
         .header("Accept", "text/x-component")
-        .header("accept-language", "en-US,en;q=0.8")
         .header("content-type", "text/plain;charset=UTF-8")
         .header("next-action", TOKEN_PROBE_NEXT_ACTION)
         .header("origin", "https://muse.ai")
         .header("referer", "https://muse.ai/thread/new")
-        .header("priority", "u=1, i")
-        .header("sec-ch-ua", "\"Brave\";v=\"155\", \"Chromium\";v=\"155\", \"Not(A:Brand\";v=\"24\"")
-        .header("sec-ch-ua-mobile", "?0")
-        .header("sec-ch-ua-platform", "\"macOS\"")
-        .header("sec-fetch-dest", "empty")
-        .header("sec-fetch-mode", "cors")
-        .header("sec-fetch-site", "same-origin")
-        .header("sec-gpc", "1")
         .header("x-deployment-id", TOKEN_PROBE_DEPLOYMENT_ID)
         .header("Cookie", cookie_header)
         .body("[{\"includeAgreement\":true}]")

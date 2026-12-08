@@ -69,17 +69,29 @@ Satu-satunya HTTP API langsung ke muse.ai yang dipakai muse2api:
 
 **`GET https://muse.ai/api/session`** — cek + perbarui sesi.
 
-Header yang dikirim (meniru browser Chrome 135 Linux):
+Header yang dikirim (fingerprint browser bersama, `services/native/browser_headers.rs` — Brave di macOS, tangkapan Rams 8 Des 2026; dulunya Chrome 135 Linux, diubah 8 Des ~08:15 WIB supaya sama dengan browser asli):
 
 | Header | Nilai |
 |---|---|
-| `User-Agent` | Chrome 135 di Linux |
+| `User-Agent` | `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36` |
+| `accept-language` | `en-US,en;q=0.9` |
+| `sec-ch-ua` | `"Brave";v="155", "Chromium";v="155", "Not(A:Brand";v="24"` |
+| `sec-ch-ua-mobile` | `?0` |
+| `sec-ch-ua-platform` | `"macOS"` |
+| `sec-fetch-dest` | `empty` |
+| `sec-fetch-mode` | `cors` |
+| `sec-fetch-site` | `same-origin` |
+| `sec-gpc` | `1` |
+| `priority` | `u=1, i` |
 | `Origin` | `https://muse.ai` |
 | `Referer` | `https://muse.ai/thread/new` |
-| `Sec-Fetch-Site` | `same-origin` |
-| `Sec-Fetch-Mode` | `cors` |
-| `Sec-Fetch-Dest` | `empty` |
 | `Cookie` | string header cookie utuh (verbatim, lihat §6) |
+
+Fingerprint yang sama dipakai probe sisa token (§15) — hanya header
+spesifik endpoint (`Accept`, `Content-Type`, `next-action`,
+`x-deployment-id`) yang berbeda. TIDAK PERNAH dikirim:
+`Authorization` (pakai Cookie, bukan Bearer) dan `x-device-id`
+(header kita sendiri ke API kita sendiri).
 
 Respons:
 
@@ -96,9 +108,9 @@ Catatan penting dari riset:
 
 - **Panen `Set-Cookie` dari setiap respons.** muse.ai bisa merotasi cookie
   lewat respons ini. muse2api menggabungkan (merge) cookie baru ke pool-nya.
-  Desain AiSenpai (§6.4) dengan sengaja TIDAK mengikuti merge otomatis ini —
-  header yang tersimpan bersifat atomik dan hanya diganti utuh oleh admin —
-  jadi health check harus menandai bila respons menunjukkan rotasi.
+  AiSenpai kini mengikuti merge otomatis ini (§6.4, D13, §16 — keputusan
+  Rams 8 Des 07:58 WIB; aturan lama "header atomik, tanpa auto-merge"
+  sudah dibalikkan).
 - Pembaruan hanya dilakukan bila > 10 menit sejak pembaruan terakhir
   (cache per akun).
 - Menurut docstring muse2api, pembaruan memperpanjang `hatch_vml` +48 jam,
@@ -304,7 +316,7 @@ Semua di belakang bearer `MUSE2API_KEY` (key itu sekaligus key admin):
 | D2 | **Kontrak internal dipertahankan.** Hanya `services/upstream.rs` yang diganti; `routes/chat.rs` dan `routes/openai.rs` tidak berubah. | Bentuk SSE, event `meta`, `[DONE]`, estimasi token, dan kuota tetap sama dari sudut pandang web client / API key (§9). |
 | D3 | **Alokasi TETAP, sesuai klarifikasi Rams.** VIP = 5 cookie yang sama selamanya; free = 1 cookie yang sama selamanya; admin = semua cookie, tidak terikat assignment. Assignment ditulis sekali saat user pertama kali chat (pilih cookie sehat yang paling sedikit pemakainya SAAT ITU SAJA), lalu dikunci selamanya. **Tidak ada rotasi antar set. Tidak ada re-assign otomatis.** Perubahan hanya manual oleh admin. **Pengecualian satu-satunya: fallback BERURUTAN di dalam set** — bila token cookie yang di-pin habis atau sesinya mati, conversation beralih ke slot berikutnya dalam set yang sama (1→2→3→4→5) dan menetap di sana; set tidak pernah bertambah/diganti oleh fallback (§5.2). Bila assignment awal hanya dapat < 5 karena pool kecil, sistem men-top-up sampai 5 saat admin menambah cookie baru — hanya MENAMBAH, tidak mengganti (§5.1). | Alasan Rams: tiap cookie membawa konteks percakapan sendiri — request satu user tidak boleh pindah-pindah cookie. Fallback di dalam set adalah jawaban Rams 8 Des 05:42 WIB (Q1). |
 | D4 | **Pinning per-conversation di dalam set user + fallback berurutan.** Tiap conversation dikunci ke 1 cookie dari set user saat conversation dibuat (free: satu-satunya cookie; VIP: satu dari 5 cookie-nya; admin: satu dari seluruh pool; tamu: satu dari pool yang belum dipakai — lihat D10). Request dalam satu conversation memakai cookie pin-nya; bila cookie itu tokennya habis (kuota upstream, terdeteksi dari teks/DOM §1.4) atau sesinya mati (401), conversation PINDAH ke slot berikutnya dalam set yang sama dan menetap di sana (§5.2). Bila seluruh set habis/mati, request gagal dan user stuck sampai admin bertindak. | Interpretasi desain atas "VIP pakai 5 cookie" + "request tidak boleh pindah-pindah cookie": 5 cookie dipakai paralel antar conversation, fallback hanya di dalam set. **Dijawab Rams 8 Des 05:42 WIB (Q1).** |
-| D5 | **Cookie disimpan sebagai satu string header utuh (verbatim), terenkripsi.** Dikirim ke upstream apa adanya. Parsing hanya untuk validasi + tampilan nama. Penggantian = tulis ulang seluruh header. | Klarifikasi Rams 8 Des 05:31 WIB. Satu header = satu unit atomik; tidak ada simpan per-nama, tidak ada merge otomatis, tidak ada rangkai ulang. |
+| D5 | **Cookie disimpan sebagai satu string header utuh (verbatim), terenkripsi.** Dikirim ke upstream apa adanya. Parsing hanya untuk validasi + tampilan nama. Penggantian = tulis ulang seluruh header. | Klarifikasi Rams 8 Des 05:31 WIB. Satu header = satu unit atomik; tidak ada simpan per-nama, tidak ada merge otomatis, tidak ada rangkai ulang. **DIUBAH 8 Des 07:58 WIB (D13):** auto-merge rotasi `Set-Cookie` kini DIIZINKAN — header tetap disimpan utuh sebagai satu string, tapi backend boleh memperbarui value per-nama dari rotasi server (§6.4, §16). |
 | D6 | **Konkurensi: 1 cookie = max 1 request bersamaan** (mutex per cookie), antre max 60 detik lalu error. Semaphore global default **4** (RAM VPS bebas 6 GB — jawaban Rams 8 Des 05:42 WIB, Q4; satu browser Chromium ~600–870 MB, jadi 4 browser bersamaan ≈ 2,4–3,5 GB + backend + Postgres masih muat nyaman; tetap di bawah batas RAM). | Meniru eksklusivitas per akun muse2api (§1.8). VIP dengan 5 cookie bisa menjalankan sampai 5 conversation bersamaan (satu per cookie) — dibatasi semaphore global 4. |
 | D7 | **Health check berkala via `GET /api/session`** (HTTP ringan, tanpa browser), tiap 15 menit, seperti keepalive muse2api. Status cookie + user terdampak tampil jelas di dashboard. Cookie mati → conversation fallback dulu ke slot berikutnya dalam set (§5.2); user stuck hanya bila seluruh set habis — baru admin bertindak. | Konsekuensi langsung D3: tidak ada fallback DI LUAR set, jadi deteksi + visibilitas adalah penggantinya. |
 | D8 | **Enkripsi at rest AES-256-GCM**, kunci `COOKIE_ENC_KEY` dari env (base64 32 byte, dibuat acak saat install). Cookie tidak pernah muncul utuh di log, respons API, atau dashboard — hanya label + nama-nama cookie + mask. | Sama pola dengan rahasia lain di schema ini (hanya hash/prefix yang disimpan — lihat `api_keys`, `email_otps`, `sessions`). |
@@ -312,6 +324,7 @@ Semua di belakang bearer `MUSE2API_KEY` (key itu sekaligus key admin):
 | D10 | **Tamu: pin per-conversation ke cookie yang BELUM dipakai VIP/free.** Tamu tidak punya `user_id`, jadi tanpa assignment permanen. Saat conversation tamu dibuat, pilih cookie `status='active'` yang belum dirujuk assignment mana pun (`is_guest=false`, least-loaded sehat saat itu); bila pool unassigned kosong, pakai cookie khusus public/tamu yang ditandai admin (`is_guest=true`, §3). Bila cookie pin tamu mati/habis, conversation tamu fallback ke cookie unassigned sehat lain, lalu ke cookie tamu. Cookie tamu tidak pernah masuk assignment VIP/free. | **Dijawab Rams 8 Des 05:42 WIB (Q2).** |
 | D11 | **Thread baru per request** (`/thread/new`), tanpa warm-tab reuse di fase 1. | Stateless dan dapat diprediksi; cocok dengan kontrak `/v1` yang stateless; menghindari quirk "histori terlihat dua kali" (§1.5). Warm-tab reuse adalah optimasi fase lanjut (token pertama ~2 dtk vs navigasi baru). |
 | D12 | **Prompt folding di dalam client native** (setara `build_chat_prompt` muse2api, §1.5). | AiSenpai hari ini mengirim `messages[]` lengkap ke muse2api dan muse2api yang melipat; setelah muse2api dicabut, pelipatan harus terjadi di dalam backend kita. |
+| D13 | **Auto-rotasi `Set-Cookie` + pengingat expiry (MEMBALIKKAN D5 bagian "tanpa auto-merge").** Backend mengikuti rotasi dari respons `GET /api/session` (merge per-nama, §6.4/§16) dan memperingatkan expiry <6 jam (lencana dashboard + audit log transisi saja). | **Keputusan Rams 8 Des 07:58 WIB** ("Gas, buat auto-rotasi + pengingat expiry"). Alasan: `/api/session` sudah terbukti live mengembalikan `Set-Cookie` (tercatat "Rotasi tercatat" 8 Des 07:56 WIB di dashboard) dan muse2api memang menggabungkan rotasi ke pool-nya. Ini sekaligus eksperimen Q3: data rotasi yang tercatat akan menjawab apakah `/api/session` memperpanjang `hatch_vml`. |
 
 ## 3. Skema DB baru — draft migrasi 0002
 
@@ -711,14 +724,35 @@ yang disimpan:
   ke Chromium (dipecah hanya di titik injeksi CDP, karena CDP
   `Network.setCookie` bekerja per cookie — tapi string yang disimpan
   tetap satu kesatuan).
-- **Tidak ada merge otomatis `Set-Cookie`.** Bila respons `/api/session`
-  membawa `Set-Cookie` (rotasi), client native TIDAK menulis ulang
-  header tersimpan. Health check mencatat `rotation_noted_at` sebagai
-  sinyal untuk admin ("upstream merotasi cookie — pertimbangkan re-import
-  header segar"). Apakah rotasi wajib diikuti agar sesi tetap hidup
-  adalah hal yang harus diuji live (Q3) — bila ternyata wajib, solusinya
-  tetap mengganti SELURUH header sekaligus dari respons (bukan per
-  cookie), dan itu butuh keputusan Rams.
+- **Rotasi `Set-Cookie` DIIKUTI otomatis (D13, keputusan Rams 8 Des
+  07:58 WIB — MEMBALIKKAN aturan lama).** Aturan lama (§6.4 versi
+  awal): "tidak ada merge otomatis; health check hanya mencatat
+  `rotation_noted_at` sebagai sinyal re-import". Aturan baru: bila
+  respons `/api/session` membawa `Set-Cookie`, backend MERGE rotasi
+  itu ke header tersimpan (ganti value nama yang sama, tambah nama
+  baru, jangan hapus nama lain; penghapusan eksplisit server — value
+  kosong + `Expires` lampau / `Max-Age <= 0` — menghapus nama itu),
+  enkripsi ulang dengan `COOKIE_ENC_KEY`, lalu simpan
+  (`services/native/rotation.rs`, §16). Polanya meniru
+  `renew_session_http` muse2api: TIDAK ADA endpoint `/refresh`
+  terpisah — renewal-nya adalah `GET /api/session` itu sendiri.
+  Panen `Set-Cookie` DULU, sebelum menilai status workspace:
+  respons HTTP 200 non-"assigned" pun rotasinya tetap disimpan.
+  Respons non-2xx (401/403) TIDAK PERNAH di-merge (bisa membawa
+  `Set-Cookie` penghapus yang merusak header tersimpan). Throttle:
+  cookie `active` yang baru di-renew <10 menit lalu tidak di-renew
+  lagi (keepalive muse2api jalan tiap 15 menit, jadi throttle ini
+  praktis hanya menahan ketukan manual "Uji sesi"/"Refresh sesi"
+  yang beruntun). `expires_at` hanya digeser oleh expiry `hatch_vml`
+  hasil rotasi yang lebih lambat dari yang tersimpan — expiry cookie
+  lain (mis. `hatch_gw` +1 tahun) TIDAK BOLEH menggelembungkan
+  estimasi umur sesi. Nilai +48 jam (`hatch_vml`) / +30 hari
+  (`hatch_sess`) / +1 tahun (`hatch_gw`) dari docstring muse2api
+  adalah nilai yang DIKEMBALIKAN server sebagai atribut `Expires`,
+  BUKAN konstanta untuk di-hardcode — kode hanya membaca atribut
+  yang diterima. Log/audit hanya nama cookie + delta expiry, tanpa
+  nilai cookie. Rotasi diterapkan dari health check tiap 15 menit
+  dan dari endpoint uji sesi / refresh sesi (satu helper bersama).
 - **Bila satu cookie di dalam header kedaluwarsa: admin mengganti
   SELURUH header itu (tulis ulang), bukan per cookie.** Form "Ganti
   header" = textarea yang sama seperti tambah; submit menimpa blob
@@ -909,15 +943,29 @@ POST /api/chat (tidak berubah) / POST /v1/chat/completions (tidak berubah)
   3. 401 → `status='dead'`, `last_error` terisi (dashboard + user
      terdampak langsung kelihatan).
   4. 403 → `status='blocked'`; pola kuota → `status='rate_limited'`.
-  5. Bila respons membawa `Set-Cookie` → set `rotation_noted_at=now()`
-     (sinyal re-import, §6.4) — JANGAN menimpa header tersimpan.
+  5. Bila respons membawa `Set-Cookie` → MERGE rotasi ke header
+     tersimpan (§6.4, D13, §16): ganti value nama yang sama, tambah
+     nama baru, nama lain utuh; `rotation_noted_at=now()` +
+     `last_rotation_names` diperbarui. Merge untuk SEMUA respons
+     HTTP 200 (panen sebelum menilai status workspace); respons
+     non-2xx tidak pernah di-merge. Throttle <10 menit untuk cookie
+     `active`.
 - **Tidak pernah menaikkan `expires_at` hanya karena probe berhasil**
   (§1.2). `expires_at` hanya berubah bila: (a) admin mengganti header
-  (reset ke sekarang + 2 hari), atau (b) health check membaca expiry
-  asli yang lebih baru dari cookie yang dikembalikan browser
-  (bila implementasi membaca balik cookie dari CDP — opsional fase 2).
-- Cookie yang `expires_at` < sekarang + 12 jam tampil dengan peringatan
-  "segera kedaluwarsa" di dashboard — admin bisa re-paste sebelum mati.
+  (reset ke sekarang + 2 hari), (b) rotasi `Set-Cookie` membawa
+  expiry `hatch_vml` yang lebih lambat dari yang tersimpan (§16),
+  atau (c) health check membaca expiry asli yang lebih baru dari
+  cookie yang dikembalikan browser (bila implementasi membaca balik
+  cookie dari CDP — opsional fase 2).
+- Cookie yang `expires_at` < sekarang + 6 jam tampil dengan lencana
+  peringatan "segera kedaluwarsa" di dashboard (daftar + detail) dan
+  dicatat SATU audit log `cookie.expiry_soon` saat pertama kali masuk
+  jendela <6 jam (dijaga `expiry_warned_at`; direset bila header
+  diganti utuh atau rotasi memperpanjang expiry keluar jendela).
+  Ambang 6 jam adalah keputusan 8 Des 07:58 WIB — desain awal memakai
+  12 jam. Saat cookie mati (transisi ke `dead`), dicatat SATU audit
+  log `cookie.dead`. Tidak ada kanal notifikasi baru (Telegram/email)
+  — pengingat hidup di dashboard + audit log.
 
 ## 11. Perubahan config / env
 
@@ -1031,8 +1079,11 @@ Fase 5 — yaitu saat service lama masih jalan.
 1. **Umur cookie pendek.** `hatch_vml` ~2 hari dan (menurut pengukuran
    muse2api) tidak diperpanjang pemakaian. Admin harus re-paste header
    secara rutin — ini beban operasional permanen sampai terbukti
-   pembaruan `/api/session` memperpanjangnya (Q3). Dashboard memberi
-   peringatan kedaluwarsa (§10) untuk mengurangi kejutan.
+   pembaruan `/api/session` memperpanjangnya (Q3 — eksperimen
+   auto-rotasi §16 kini berjalan; bukti live yang ditunggu: apakah
+   `expires_at` cookie muse1 geser maju dari 10 Des 07.01 setelah
+   deploy). Dashboard memberi peringatan kedaluwarsa (§10) untuk
+   mengurangi kejutan.
 2. **Browser automation rapuh.** Selector DOM muse.ai
    (`hatch-composer-send-button`, class bubble, placeholder textarea)
    bisa berubah sewaktu-waktu tanpa pemberitahuan → chat gagal massal.
@@ -1054,8 +1105,14 @@ Fase 5 — yaitu saat service lama masih jalan.
    di atas 4 tanpa mengukur RAM lagi.
 6. **Tidak ada tool/function calling** dan **usage tetap estimasi** —
    batasan upstream yang diwarisi (§1.10).
-7. **Rotasi `Set-Cookie` yang tidak diikuti** (§6.4) bisa membuat sesi
-   mati lebih cepat dari perkiraan — perlu uji live (Q3).
+7. **Rotasi `Set-Cookie` kini diikuti (§6.4, D13, §16)** — risiko
+   lama ("rotasi yang tidak diikuti bisa membuat sesi mati lebih
+   cepat") sudah ditutup dengan auto-merge. Risiko sisanya: bila
+   server TIDAK pernah memberi `hatch_vml` baru, `expires_at` tidak
+   bergerak dan admin tetap harus re-paste tiap ~2 hari (Q3) — data
+   rotasi yang tercatat (`last_rotation_names`, log nama + delta
+   expiry, audit `cookie.expiry_soon`/`cookie.dead`) adalah yang
+   akan menjawabnya.
 
 ## 14. Pertanyaan terbuka untuk Rams
 
@@ -1076,13 +1133,21 @@ Fase 5 — yaitu saat service lama masih jalan.
   kalau tidak ada cookie tersedia, pakai cookie khusus public/tamu
   (`is_guest=true`, §3, D10). Cookie tamu tidak pernah masuk assignment
   VIP/free.
-- **Q3 — Apakah `/api/session` memperpanjang umur cookie?** Docstring
-  muse2api bilang `hatch_vml` +48 jam tiap pembaruan, tapi pengukuran di
-  kode yang sama bilang expiry TIDAK bergerak. Ini menentukan apakah
-  admin harus re-paste tiap ~2 hari atau lebih jarang. Perlu uji live
-  dengan cookie asli: catat `expires_at`, jalankan health check berkali,
-  lihat apakah expiry bergerak. Terkait: apakah rotasi `Set-Cookie`
-  dari respons `/api/session` wajib diikuti agar sesi tetap hidup (§6.4)?
+- **Q3 — Apakah `/api/session` memperpanjang umur cookie?**
+  Docstring muse2api bilang `hatch_vml` +48 jam tiap pembaruan, tapi
+  pengukuran di kode yang sama bilang expiry TIDAK bergerak. Ini
+  menentukan apakah admin harus re-paste tiap ~2 hari atau lebih
+  jarang. **Eksperimen DIIMPLEMENTASIKAN lokal (8 Des ~08:15 WIB, §16, D13) — belum deploy, jadi belum BERJALAN live:**
+  backend mengikuti rotasi `Set-Cookie` otomatis dan mencatat
+  `expires_at` lama vs baru di log + `last_rotation_names` di DB.
+  Bukti live yang ditunggu sesudah deploy: apakah `expires_at`
+  cookie muse1 geser maju dari 10 Des 07.01. Bila geser — vml
+  diperpanjang `/api/session`, re-paste jadi jarang. Bila tidak
+  geser — di akun itu `/api/session` tidak memperpanjang vml, admin
+  tetap re-paste tiap ~2 hari. Jangan simpulkan sebelum data live
+  masuk. Terkait: rotasi `Set-Cookie` dari respons `/api/session`
+  SUDAH diikuti otomatis (§6.4) — pertanyaan yang tersisa hanya
+  apakah rotasi itu membawa `hatch_vml` baru.
 - **Q4 — RAM VPS. ✅ DIJAWAB 8 Des 05:42 WIB.** RAM VPS masih lega
   6 GB. Chromium (~600–870 MB) + backend + Postgres muat nyaman;
   `NATIVE_CONCURRENCY` awal 4 (§11, D6).
@@ -1193,6 +1258,92 @@ subscription. Nilai yang teramati 8 Des (akun FREE):
 - **Dashboard admin:** kartu "Sisa token upstream" di detail cookie
   (tombol "Cek sisa token", menampilkan angka mentah + label
   upstream) — lihat §8.
+
+## 16. Auto-rotasi + pengingat expiry (D13, 8 Des ~08:30 WIB — lokal, belum deploy)
+
+Status: selesai diimplementasi + terverifikasi lokal (cargo test
+49/49, admin-web check 0 + build lolos). Belum di-push, belum
+di-deploy ke VPS. Pembuktian live Q3 menunggu deploy (lihat akhir
+bagian ini).
+
+### 16.1 Cara kerja rotasi (`services/native/rotation.rs`)
+
+- Sumber: HANYA respons `GET /api/session` untuk baris cookie yang
+  sama (health check tiap 15 menit + endpoint uji sesi / refresh
+  sesi — satu helper `apply_rotation_if_any`). TIDAK ADA endpoint
+  `/refresh` terpisah; renewal-nya ya `/api/session` itu sendiri
+  (pola `renew_session_http` muse2api).
+- Panen `Set-Cookie` DULU, sebelum menilai status workspace:
+  merge untuk SEMUA respons HTTP 200, apa pun isi body-nya
+  (200 + `status != "assigned"` pun rotasinya disimpan). Respons
+  non-2xx (401/403) TIDAK PERNAH di-merge.
+- Parse tiap baris `Set-Cookie` (`name=value; Expires=...;
+  Max-Age=...; Path=...`): `Max-Age` menang atas `Expires` (RFC
+  6265); penghapusan eksplisit (value kosong + `Expires` lampau /
+  `Max-Age <= 0`) menghapus nama itu dari header. Baris yang tidak
+  bisa diparse dilewati dengan warning, tidak pernah fatal.
+- Merge: ganti value nama yang sama, tambah nama baru, nama lain
+  UTUH. Lalu enkripsi ulang (`COOKIE_ENC_KEY`) + simpan; set
+  `rotation_noted_at=now()` + `last_rotation_names` (migrasi 0003
+  juga menambah `expiry_warned_at`).
+- Throttle: cookie `active` yang terakhir di-renew <10 menit lalu
+  tidak di-renew lagi (jam = `rotation_noted_at`).
+- `expires_at` HANYA digeser oleh expiry `hatch_vml` hasil rotasi
+  yang lebih lambat dari yang tersimpan. Bila `hatch_vml` dirotasi
+  TANPA atribut expiry, `expires_at` tidak bergerak. Expiry cookie
+  lain tidak memengaruhi estimasi umur. Nilai +48j/+30h/+1th adalah
+  atribut `Expires` dari server, bukan konstanta.
+- Keamanan: nilai cookie TIDAK PERNAH ditulis ke log, audit, atau
+  respons API. Yang tercatat: nama cookie yang dirotasi + `expires_at`
+  lama vs baru.
+
+### 16.2 Pengingat expiry
+
+- Flag `expires_soon`: sisa umur < 6 jam. Dihitung SQL di
+  `COOKIE_COLS` (`expires_at < now() + interval '6 hours'`) dan
+  backend (`EXPIRY_SOON_WINDOW_SECS`) — keduanya harus sama.
+- Dashboard admin: lencana kuning (`badge-rate_limited`, "Segera
+  kedaluwarsa" / "Expiring soon", tooltip berisi saran re-paste) di
+  daftar cookie DAN halaman detail; halaman detail juga menampilkan
+  `last_rotation_names` di baris "Rotasi tercatat".
+- Audit log (actor sistem, `actor_id = NULL`): `cookie.expiry_soon`
+  SATU kali saat pertama masuk jendela <6 jam (dijaga
+  `expiry_warned_at`; direset bila header diganti utuh atau rotasi
+  memperpanjang expiry keluar jendela); `cookie.dead` SATU kali saat
+  transisi ke `dead`. Tidak ada spam per siklus.
+- Tidak ada kanal notifikasi baru (Telegram/email). Bila Rams mau
+  push notification, itu follow-up terpisah.
+
+### 16.3 Bukti live Q3 yang ditunggu (sesudah deploy)
+
+- `expires_at` cookie muse1 harus geser maju dari **10 Des 07.01**
+  bila server memberi `hatch_vml` baru. Pantau di dashboard
+  ("Kedaluwarsa (est.)" + "Rotasi tercatat") dan log server (baris
+  "rotasi cookie …: … -> …").
+- Bila TIDAK geser setelah beberapa siklus health check — laporkan
+  apa adanya: di akun itu `/api/session` tidak memperpanjang vml,
+  admin tetap re-paste tiap ~2 hari. Jangan mengarang jawaban.
+
+### 16.4 Fingerprint header diseragamkan (8 Des ~08:15 WIB)
+
+- Semua panggilan HTTP langsung backend → muse.ai (probe sesi
+  `GET /api/session` + wake, probe token RSC) memakai satu pembangun
+  bersama `services/native/browser_headers.rs` — fingerprint Brave di
+  macOS dari tangkapan Rams (UA Chrome 155 Mac, `sec-ch-ua` Brave
+  v155, `sec-ch-ua-platform "macOS"`, `accept-language
+  en-US,en;q=0.9`, `sec-fetch-*`, `sec-gpc 1`, `priority u=1, i`).
+- Sebelumnya probe sesi memakai UA Chrome 135 Linux + sebagian
+  header saja, sementara probe token memakai `accept-language
+  en-US,en;q=0.8` — kini seragam. Header spesifik per endpoint
+  (`Accept`, `Content-Type`, `Origin`, `Referer`, `Cookie`,
+  `next-action`, `x-deployment-id`) tetap per endpoint. Tanpa
+  `Authorization`, tanpa `x-device-id`.
+- Alur CDP/browser tidak disentuh — browser mengirim header-nya
+  sendiri.
+- Verifikasi: 2 unit test `browser_headers` (10 field persis +
+  tanpa `Authorization`/`x-device-id`/`Cookie`/`Origin`/`Referer`)
+  + mock e2e mengasersi UA Brave/macOS benar-benar terkirim di
+  probe sesi dan probe token.
 
 ## Lampiran — peta file yang disentuh (saat implementasi nanti, bukan sekarang)
 

@@ -235,6 +235,7 @@ export const id = {
 		statusRateLimited: 'Kuota habis',
 		statusBlocked: 'Diblokir',
 		statusDisabled: 'Nonaktif',
+		expirySoon: 'Segera kedaluwarsa',
 		unknownVm: '—',
 		testBtn: 'Uji sesi',
 		testing: 'Menguji…',
@@ -270,6 +271,8 @@ export const id = {
 		colCreated: 'Dibuat',
 		rotationNote:
 			' — respons /api/session membawa Set-Cookie; ganti header dari DevTools bila sesi bermasalah.',
+		expirySoonHint:
+			'Sisa umur kurang dari 6 jam — siapkan header segar dari DevTools sebelum sesi mati.',
 		requestsSuffix: 'request',
 		testOkDetail: (vm: string, status: string) =>
 			`Uji sesi: HIDUP (vm_state=${vm}). Status sekarang: ${status}.`,

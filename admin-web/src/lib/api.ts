@@ -277,6 +277,8 @@ export interface UpstreamCookie {
 	last_used_at: string | null;
 	use_count: number;
 	rotation_noted_at: string | null;
+	last_rotation_names: string[];
+	expires_soon: boolean;
 	last_error: string | null;
 	created_at: string;
 	updated_at: string;

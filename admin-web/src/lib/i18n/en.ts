@@ -237,6 +237,7 @@ export const en: Dict = {
 		statusRateLimited: 'Out of quota',
 		statusBlocked: 'Blocked',
 		statusDisabled: 'Disabled',
+		expirySoon: 'Expiring soon',
 		unknownVm: '—',
 		testBtn: 'Test session',
 		testing: 'Testing…',
@@ -272,6 +273,8 @@ export const en: Dict = {
 		colCreated: 'Created',
 		rotationNote:
 			' — the /api/session response carried Set-Cookie; replace the header from DevTools if the session misbehaves.',
+		expirySoonHint:
+			'Less than 6 hours left — prepare a fresh header from DevTools before the session dies.',
 		requestsSuffix: 'requests',
 		testOkDetail: (vm: string, status: string) =>
 			`Session test: ALIVE (vm_state=${vm}). Status now: ${status}.`,

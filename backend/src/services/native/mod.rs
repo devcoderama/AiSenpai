@@ -4,10 +4,12 @@
 // probe sisa token.
 
 pub mod browser;
+pub mod browser_headers;
 pub mod client;
 pub mod health;
 pub mod pool;
 pub mod prompt;
+pub mod rotation;
 pub mod session;
 pub mod token_probe;
 

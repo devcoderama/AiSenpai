@@ -170,6 +170,7 @@ use crate::models::cookies;
 use crate::services::cookie_crypto;
 use crate::services::cookie_header::{self, ParsedHeader};
 use crate::services::native::client::NativeClient;
+use crate::services::native::rotation;
 use crate::services::native::session::{probe_session, SessionProbe};
 use crate::services::native::token_probe::check_token_balance;
 
@@ -496,6 +497,22 @@ pub async fn test_cookie(
         &header,
     )
     .await;
+    // §16 — auto-rotasi (pola renew_session_http): merge Set-Cookie
+    // dari respons HTTP 200, apa pun isi body-nya. Respons non-2xx
+    // tidak pernah di-merge (lihat rotation.rs).
+    if probe.http_status == Some(200) {
+        rotation::apply_rotation_if_any(
+            &state.pool,
+            &key,
+            id,
+            &header,
+            &probe.set_cookies,
+            cookie.expires_at,
+            cookie.status.as_str(),
+            cookie.rotation_noted_at,
+        )
+        .await;
+    }
     let (status, _err) = status_from_probe(&probe);
     // Error jaringan: status tetap (jangan bunuh cookie karena gangguan).
     let new_status = if probe.http_status.is_some() {
@@ -653,6 +670,22 @@ pub async fn refresh_cookie(
         &header,
     )
     .await;
+    // §16 — auto-rotasi (pola renew_session_http): merge Set-Cookie
+    // dari respons HTTP 200, apa pun isi body-nya. Respons non-2xx
+    // tidak pernah di-merge (lihat rotation.rs).
+    if probe.http_status == Some(200) {
+        rotation::apply_rotation_if_any(
+            &state.pool,
+            &key,
+            id,
+            &header,
+            &probe.set_cookies,
+            cookie.expires_at,
+            cookie.status.as_str(),
+            cookie.rotation_noted_at,
+        )
+        .await;
+    }
     let (status, _err) = status_from_probe(&probe);
     let new_status = if probe.http_status.is_some() {
         Some(status)

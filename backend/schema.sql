@@ -9,7 +9,8 @@
 --
 -- Di produksi, file ini DIPECah menjadi migrasi bernomor di
 -- backend/migrations/ (0001_init.sql = isi file ini s.d. audit_logs;
--- 0002_native_upstream.sql = bagian Modul 10 di akhir file ini).
+-- 0002_native_upstream.sql = bagian Modul 10 di akhir file ini;
+-- 0003_cookie_rotation.sql = kolom rotasi/expiry di upstream_cookies).
 -- Jangan jalankan schema.sql dua kali ke database yang sama — semua
 -- CREATE memakai IF NOT EXISTS / ON CONFLICT DO NOTHING agar aman
 -- diulang, tapi migrasi tetap sumber kebenaran untuk perubahan
@@ -481,6 +482,8 @@ CREATE TABLE IF NOT EXISTS upstream_cookies (
   last_used_at            TIMESTAMPTZ,
   use_count               BIGINT NOT NULL DEFAULT 0,
   rotation_noted_at       TIMESTAMPTZ,
+  last_rotation_names     TEXT[] NOT NULL DEFAULT '{}',
+  expiry_warned_at        TIMESTAMPTZ,
   last_error              TEXT,
   created_by              UUID REFERENCES users (id) ON DELETE SET NULL,
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),

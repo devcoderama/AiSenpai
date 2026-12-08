@@ -24,6 +24,7 @@ use crate::config::Config;
 use crate::models::cookies;
 use crate::services::cookie_crypto;
 use crate::services::native::browser::detect_chromium_path;
+use crate::services::native::browser_headers::BROWSER_UA;
 use crate::services::native::client::NativeClient;
 use crate::services::native::health::run_health_check_once;
 use crate::services::native::token_probe::{check_token_balance, BalanceStatus};
@@ -67,12 +68,84 @@ async fn mock_thread_page() -> Html<&'static str> {
     Html(MOCK_THREAD_HTML)
 }
 
-async fn mock_session() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "status": "assigned",
-        "vm_state": "ready",
-        "vm_id": "vm-mock"
-    }))
+/// GET /api/session mock — dibedakan dari nilai dummy di header
+/// Cookie (seperti mock_probe):
+/// - dummy-f = 401 (sesi mati) + Set-Cookie yang TIDAK BOLEH di-merge
+///   (pengaman: respons non-2xx bukan sumber rotasi, §16).
+/// - dummy-g = 200 tapi status "unavailable" (workspace tidak tersedia)
+///   + Set-Cookie hatch_gw — rotasi dari respons non-"assigned" TETAP
+///   disimpan (panen sebelum menilai status workspace, §16).
+/// - dummy-a = 200 assigned + Set-Cookie hatch_gw ber-Expires 2027 —
+///   header berubah, TAPI expires_at TIDAK BOLEH bergerak (hanya
+///   expiry hatch_vml yang menggeser, §16).
+/// - dummy-d = 200 assigned + Set-Cookie hatch_vml ber-Expires
+///   2027-01-01 — expires_at HARUS geser ke tanggal itu (eksperimen Q3).
+/// - cookie lain = 200 assigned tanpa Set-Cookie.
+async fn mock_session(headers: HeaderMap) -> (StatusCode, HeaderMap, Json<serde_json::Value>) {
+    // Bukti wire: probe sesi harus membawa fingerprint browser bersama.
+    assert_eq!(
+        headers.get("user-agent").and_then(|v| v.to_str().ok()),
+        Some(BROWSER_UA),
+        "probe sesi harus memakai UA Brave/macOS dari browser_headers()"
+    );
+    // Pencocokan harus pada hatch_sess ("hatch_sess=dummy-g"), BUKAN
+    // substring "dummy-g" — "dummy-gw-..." ada di header SEMUA cookie.
+    let cookie = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mut out = HeaderMap::new();
+    if cookie.contains("hatch_sess=dummy-f") {
+        out.insert(
+            "set-cookie",
+            "hatch_gw=dummy-gw-f2; Path=/".parse().unwrap(),
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            out,
+            Json(serde_json::json!({ "status": "unauthorized" })),
+        );
+    }
+    if cookie.contains("hatch_sess=dummy-g") {
+        out.insert(
+            "set-cookie",
+            "hatch_gw=dummy-gw-g2; Path=/".parse().unwrap(),
+        );
+        return (
+            StatusCode::OK,
+            out,
+            Json(serde_json::json!({
+                "status": "unavailable",
+                "vm_state": "ready",
+                "vm_id": "vm-mock"
+            })),
+        );
+    }
+    if cookie.contains("hatch_sess=dummy-a") {
+        out.insert(
+            "set-cookie",
+            "hatch_gw=dummy-gw-a2; Expires=Fri, 01 Jan 2027 00:00:00 GMT; Path=/"
+                .parse()
+                .unwrap(),
+        );
+    }
+    if cookie.contains("hatch_sess=dummy-d") {
+        out.insert(
+            "set-cookie",
+            "hatch_vml=dummy-vml-d2; Expires=Fri, 01 Jan 2027 00:00:00 GMT; Path=/"
+                .parse()
+                .unwrap(),
+        );
+    }
+    (
+        StatusCode::OK,
+        out,
+        Json(serde_json::json!({
+            "status": "assigned",
+            "vm_state": "ready",
+            "vm_id": "vm-mock"
+        })),
+    )
 }
 
 async fn mock_wake() -> Json<serde_json::Value> {
@@ -83,6 +156,12 @@ async fn mock_wake() -> Json<serde_json::Value> {
 /// dummy-a = kuota cukup, dummy-b = kuota habis, dummy-c = bentuk tak
 /// dikenal (unknown). Cookie lain = cukup.
 async fn mock_probe(headers: HeaderMap) -> (StatusCode, HeaderMap, String) {
+    // Bukti wire: probe token harus membawa fingerprint browser bersama.
+    assert_eq!(
+        headers.get("user-agent").and_then(|v| v.to_str().ok()),
+        Some(BROWSER_UA),
+        "probe token harus memakai UA Brave/macOS dari browser_headers()"
+    );
     let cookie = headers
         .get("cookie")
         .and_then(|v| v.to_str().ok())
@@ -340,6 +419,27 @@ async fn insert_dummy_cookie(
     c.id
 }
 
+/// Baca header tersimpan (dekripsi) — untuk menegaskan hasil merge.
+/// Hanya dipakai tes; nilai dummy saja.
+async fn stored_header(pool: &PgPool, key: &[u8; 32], id: uuid::Uuid) -> String {
+    let (ct, nonce) = cookies::get_cookie_ciphertext(pool, id)
+        .await
+        .expect("ciphertext dummy harus ada");
+    let bytes = cookie_crypto::decrypt(key, &nonce, &ct).expect("dekripsi dummy harus lolos");
+    String::from_utf8(bytes).expect("header dummy harus UTF-8")
+}
+
+async fn count_audit(pool: &PgPool, action: &str, target_id: uuid::Uuid) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = $1 AND target_id = $2",
+    )
+    .bind(action)
+    .bind(target_id.to_string())
+    .fetch_one(pool)
+    .await
+    .expect("hitung audit log")
+}
+
 #[tokio::test]
 async fn native_e2e_mock() {
     // Timeout keseluruhan — jangan pernah menggantung (CI/VM lambat).
@@ -355,7 +455,10 @@ async fn native_e2e_mock() {
         let cfg = Arc::new(test_config(&pg, mock_port, &chrome));
         let key = cfg.cookie_enc_key.expect("COOKIE_ENC_KEY tes harus ada");
 
-        // Tiga cookie dummy: A cukup, B habis, C bentuk tak dikenal.
+        // Tujuh cookie dummy: A cukup (+rotasi gw), B habis, C bentuk
+        // tak dikenal, D rotasi vml ber-expiry 2027, E expiry <6 jam,
+        // F sesi mati (401), G workspace tidak tersedia (200
+        // non-"assigned" + rotasi).
         let a = insert_dummy_cookie(
             &pg.pool,
             &key,
@@ -377,11 +480,51 @@ async fn native_e2e_mock() {
             "hatch_sess=dummy-c; hatch_vml=dummy-vml-c; hatch_gw=dummy-gw-c",
         )
         .await;
+        let d = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "e2e-D",
+            "hatch_sess=dummy-d; hatch_vml=dummy-vml-d; hatch_gw=dummy-gw-d",
+        )
+        .await;
+        let e = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "e2e-E",
+            "hatch_sess=dummy-e; hatch_vml=dummy-vml-e; hatch_gw=dummy-gw-e",
+        )
+        .await;
+        let f = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "e2e-F",
+            "hatch_sess=dummy-f; hatch_vml=dummy-vml-f; hatch_gw=dummy-gw-f",
+        )
+        .await;
+        let g = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "e2e-G",
+            "hatch_sess=dummy-g; hatch_vml=dummy-vml-g; hatch_gw=dummy-gw-g",
+        )
+        .await;
+        // E: expiry dibuat dekat (<6 jam) untuk pengingat expiry.
+        sqlx::query(
+            "UPDATE upstream_cookies SET expires_at = now() + interval '2 hours' WHERE id = $1",
+        )
+        .bind(e)
+        .execute(&pg.pool)
+        .await
+        .expect("set expiry E dekat");
+        let expires_a_sebelum = cookies::get_cookie(&pg.pool, a)
+            .await
+            .unwrap()
+            .expires_at;
 
         // 1. Health check: sesi hidup semua; probe token: A tetap aktif,
         //    B -> rate_limited, C -> tetap aktif (unknown tidak mengubah).
         let probed = run_health_check_once(&pg.pool, &cfg).await;
-        assert_eq!(probed, 3, "health check harus mem-probe 3 cookie");
+        assert_eq!(probed, 7, "health check harus mem-probe 7 cookie");
         assert_eq!(
             cookies::get_cookie(&pg.pool, a).await.unwrap().status,
             "active"
@@ -393,6 +536,97 @@ async fn native_e2e_mock() {
         assert_eq!(
             cookies::get_cookie(&pg.pool, c).await.unwrap().status,
             "active"
+        );
+
+        // 1b. Auto-rotasi (§16) — rotasi hatch_gw mengubah header
+        // tersimpan; rotasi hatch_vml ber-expiry 2027 menggeser
+        // expires_at; rotasi dari respons non-"assigned" tetap disimpan;
+        // Set-Cookie dari respons 401 TIDAK di-merge.
+        let header_a = stored_header(&pg.pool, &key, a).await;
+        assert!(
+            header_a.contains("hatch_gw=dummy-gw-a2"),
+            "header A harus berisi gw hasil rotasi, dapat: {header_a}"
+        );
+        assert!(
+            header_a.contains("hatch_sess=dummy-a")
+                && header_a.contains("hatch_vml=dummy-vml-a"),
+            "nama lain A harus utuh, dapat: {header_a}"
+        );
+        let row_a = cookies::get_cookie(&pg.pool, a).await.unwrap();
+        assert_eq!(
+            row_a.expires_at, expires_a_sebelum,
+            "expiry gw TIDAK BOLEH menggeser expires_at"
+        );
+        assert!(
+            row_a.last_rotation_names.contains(&"hatch_gw".to_string()),
+            "last_rotation_names A harus mencatat hatch_gw"
+        );
+        let header_d = stored_header(&pg.pool, &key, d).await;
+        assert!(
+            header_d.contains("hatch_vml=dummy-vml-d2"),
+            "header D harus berisi vml hasil rotasi, dapat: {header_d}"
+        );
+        let row_d = cookies::get_cookie(&pg.pool, d).await.unwrap();
+        assert_eq!(
+            row_d.expires_at,
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc)
+            ),
+            "expiry vml 2027 HARUS menggeser expires_at D"
+        );
+        assert_eq!(
+            cookies::get_cookie(&pg.pool, g).await.unwrap().status,
+            "blocked",
+            "G 200 non-assigned -> blocked"
+        );
+        let header_g = stored_header(&pg.pool, &key, g).await;
+        assert!(
+            header_g.contains("hatch_gw=dummy-gw-g2"),
+            "rotasi dari respons non-assigned TETAP disimpan, dapat: {header_g}"
+        );
+        assert_eq!(
+            cookies::get_cookie(&pg.pool, f).await.unwrap().status,
+            "dead",
+            "F 401 -> dead"
+        );
+        let header_f = stored_header(&pg.pool, &key, f).await;
+        assert!(
+            !header_f.contains("dummy-gw-f2"),
+            "Set-Cookie dari 401 TIDAK BOLEH di-merge, dapat: {header_f}"
+        );
+        assert!(
+            header_f.contains("hatch_gw=dummy-gw-f"),
+            "header F harus tetap seperti semula, dapat: {header_f}"
+        );
+
+        // 1c. Pengingat expiry (§16): E <6 jam -> flag + SATU audit
+        // log; F mati -> SATU audit log. Siklus ke-2 tidak boleh
+        // menambah audit (transisi/pertama-kali saja, jangan spam).
+        let row_e = cookies::get_cookie(&pg.pool, e).await.unwrap();
+        assert!(row_e.expires_soon, "E harus bertanda expires_soon");
+        assert_eq!(
+            count_audit(&pg.pool, "cookie.expiry_soon", e).await,
+            1,
+            "audit expiry_soon E harus tepat 1"
+        );
+        assert_eq!(
+            count_audit(&pg.pool, "cookie.dead", f).await,
+            1,
+            "audit cookie.dead F harus tepat 1"
+        );
+        let probed2 = run_health_check_once(&pg.pool, &cfg).await;
+        assert_eq!(probed2, 7, "siklus ke-2 tetap mem-probe 7 cookie");
+        assert_eq!(
+            count_audit(&pg.pool, "cookie.expiry_soon", e).await,
+            1,
+            "siklus ke-2 tidak boleh menambah audit expiry_soon"
+        );
+        assert_eq!(
+            count_audit(&pg.pool, "cookie.dead", f).await,
+            1,
+            "siklus ke-2 tidak boleh menambah audit cookie.dead"
         );
 
         // 2. Probe token langsung via HTTP mock.

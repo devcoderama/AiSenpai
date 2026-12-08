@@ -915,6 +915,30 @@ pub async fn record_audit_log(
     Ok(())
 }
 
+/// Catat satu kejadian SISTEM ke audit_logs (tanpa aktor manusia —
+/// actor_id NULL, mis. health check otomatis). Dipakai pengingat expiry
+/// (§16) dan transisi cookie mati: hanya label + status/expiry, TANPA
+/// nilai cookie apa pun.
+pub async fn record_system_audit_log(
+    pool: &PgPool,
+    action: &str,
+    target_type: &str,
+    target_id: &str,
+    detail: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO audit_logs (actor_id, action, target_type, target_id, detail) \
+         VALUES (NULL, $1, $2, $3, $4)",
+    )
+    .bind(action)
+    .bind(target_type)
+    .bind(target_id)
+    .bind(detail)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Satu baris audit log untuk daftar admin.
 #[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
 pub struct AuditLogRow {

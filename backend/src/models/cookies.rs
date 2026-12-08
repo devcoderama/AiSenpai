@@ -25,9 +25,20 @@ pub struct UpstreamCookie {
     pub last_used_at: Option<DateTime<Utc>>,
     pub use_count: i64,
     pub rotation_noted_at: Option<DateTime<Utc>>,
+    /// Nama cookie yang dirotasi pada merge terakhir (nama saja — aman
+    /// tampil di dashboard). Diperbarui tiap auto-rotasi (§16).
+    pub last_rotation_names: Vec<String>,
+    /// Kapan audit "cookie.expiry_soon" pertama kali ditulis (NULL =
+    /// belum pernah diperingatkan). Direset saat header diganti utuh
+    /// atau rotasi memperpanjang expiry keluar jendela <6 jam.
+    pub expiry_warned_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Dihitung SQL: expires_at < sekarang + 6 jam (§16). Bukan kolom
+    /// tabel — dihitung di COOKIE_COLS agar list/detail langsung bisa
+    /// menampilkan lencana "segera kedaluwarsa".
+    pub expires_soon: bool,
 }
 
 /// Satu assignment user -> cookie, dengan metadata cookie (untuk
@@ -58,6 +69,8 @@ pub struct AssignmentWithUser {
 
 const COOKIE_COLS: &str = "id, label, is_guest, cookie_names, status::text AS status, \
     expires_at, last_checked_at, last_used_at, use_count, rotation_noted_at, \
+    last_rotation_names, expiry_warned_at, \
+    (expires_at IS NOT NULL AND expires_at < now() + interval '6 hours') AS expires_soon, \
     last_error, created_at, updated_at";
 
 pub async fn create_cookie(
@@ -145,12 +158,14 @@ pub async fn replace_cookie_header(
     last_error: Option<&str>,
 ) -> Result<Option<UpstreamCookie>, sqlx::Error> {
     // Header baru = sesi baru: expires_at di-reset ke import + 2 hari,
-    // last_error dibersihkan bila status kembali active.
+    // last_error dibersihkan bila status kembali active, dan peringatan
+    // expiry direset (sesi segar belum perlu diperingatkan).
     sqlx::query_as(&format!(
         "UPDATE upstream_cookies SET \
            cookie_header_encrypted = $2, cookie_header_nonce = $3, \
            cookie_names = $4, status = $5::cookie_status, last_error = $6, \
-           expires_at = now() + interval '2 days', last_checked_at = now() \
+           expires_at = now() + interval '2 days', last_checked_at = now(), \
+           expiry_warned_at = NULL \
          WHERE id = $1 RETURNING {COOKIE_COLS}"
     ))
     .bind(id)
@@ -209,6 +224,58 @@ pub async fn update_cookie_health(
         .await?;
     }
     Ok(())
+}
+
+/// Simpan hasil auto-rotasi (§16): header hasil merge (terenkripsi),
+/// nama-nama cookie, `rotation_noted_at` = sekarang,
+/// `last_rotation_names` = nama yang dirotasi, dan `expires_at` baru
+/// HANYA bila `new_expires_at` Some (expiry hatch_vml yang lebih
+/// lambat — lihat rotation::expiry_after_merge). Bila expiry baru
+/// keluar dari jendela <6 jam, `expiry_warned_at` direset agar
+/// peringatan bisa menyala lagi saat expiry berikutnya mendekat.
+pub async fn apply_cookie_rotation(
+    pool: &PgPool,
+    id: Uuid,
+    ciphertext: &[u8],
+    nonce: &[u8],
+    names: &[String],
+    new_expires_at: Option<DateTime<Utc>>,
+    rotated_names: &[String],
+) -> Result<Option<UpstreamCookie>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "UPDATE upstream_cookies SET \
+           cookie_header_encrypted = $2, cookie_header_nonce = $3, \
+           cookie_names = $4, rotation_noted_at = now(), \
+           last_rotation_names = $5, \
+           expires_at = COALESCE($6, expires_at), \
+           expiry_warned_at = CASE \
+             WHEN $6 IS NOT NULL AND $6 > now() + interval '6 hours' THEN NULL \
+             ELSE expiry_warned_at END \
+         WHERE id = $1 RETURNING {COOKIE_COLS}"
+    ))
+    .bind(id)
+    .bind(ciphertext)
+    .bind(nonce)
+    .bind(names)
+    .bind(rotated_names)
+    .bind(new_expires_at)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Tandai peringatan expiry sudah ditulis (sekali saja — dipanggil
+/// bersamaan dengan audit log "cookie.expiry_soon"). Mengembalikan
+/// true hanya bila baris benar-benar berubah (belum pernah
+/// diperingatkan); false bila sudah pernah (jangan spam audit).
+pub async fn mark_expiry_warned(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE upstream_cookies SET expiry_warned_at = now() \
+         WHERE id = $1 AND expiry_warned_at IS NULL",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() > 0)
 }
 
 pub async fn list_user_assignments(

@@ -235,6 +235,11 @@
 	<h1>{cookie.label}</h1>
 	<p class="muted">
 		<span class="badge badge-{cookie.status}">{statusLabel(cookie.status)}</span>
+		{#if cookie.expires_soon}
+			<span class="badge badge-rate_limited" title={$dict.cookies.expirySoonHint}
+				>{$dict.cookies.expirySoon}</span
+			>
+		{/if}
 		{#if cookie.is_guest}
 			<span class="badge badge-free">{$dict.cookies.guestBadge}</span>
 		{/if}
@@ -263,6 +268,9 @@
 						<th>{$dict.cookies.colRotation}</th>
 						<td>
 							{formatDate(cookie.rotation_noted_at)}
+							{#if cookie.last_rotation_names?.length}
+								<span class="muted">({cookie.last_rotation_names.join(', ')})</span>
+							{/if}
 							{#if cookie.rotation_noted_at}
 								<span class="muted">{$dict.cookies.rotationNote}</span>
 							{/if}
