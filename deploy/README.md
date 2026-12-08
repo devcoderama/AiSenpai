@@ -56,7 +56,14 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
    (wajib — tanpa ini build gagal di `openssl-sys`).
 4. Clone/update repo ke `/opt/aisenpai/src`, `cargo build --release`,
    salin binary ke `/opt/aisenpai/aisenpai-server`.
-5. Terapkan `backend/schema.sql` (idempoten).
+5. Terapkan `backend/schema.sql` (idempoten) + jalankan
+   `backend/migrations/*.sql` berurutan nama file (idempoten —
+   `IF NOT EXISTS` / `ON CONFLICT DO NOTHING`). Langkah migrasi ini
+   penting: `schema.sql` hanya membuat tabel yang belum ada, jadi
+   perubahan pada tabel yang sudah ada (mis. kolom baru migrasi 0003
+   `upstream_cookies.expiry_warned_at` + `last_rotation_names`) hanya
+   masuk lewat migrasi — sebelum langkah ini ada (8 Des 2026), kolom
+   0003 tidak sampai ke DB produksi dan harus dijalankan manual.
 6. Pasang + jalankan unit systemd `aisenpai-api`.
 7. Backup harian `pg_dump` ke `/opt/aisenpai/backups` (simpan 7 hari).
 8. Vhost nginx `aisenpai2api.app-premium.my.id` + sertifikat Let's Encrypt

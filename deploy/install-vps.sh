@@ -244,6 +244,21 @@ say "Menerapkan skema database…"
 set -a; . "$ENV_FILE"; set +a
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SRC_DIR/backend/schema.sql"
 say "Skema OK (17 tabel + seed muse-spark & paket VIP)."
+# --- 6b. Migrasi berurutan (idempoten — aman diulang) ----------------------
+# schema.sql di atas HANYA membuat tabel yang belum ada (CREATE TABLE IF
+# NOT EXISTS) — perubahan pada tabel yang SUDAH ada (kolom baru, dsb.)
+# hidup di backend/migrations/*.sql dan TIDAK ikut diterapkan schema.sql.
+# Sebelum langkah ini ada (8 Des 2026), kolom migrasi 0003
+# (upstream_cookies.expiry_warned_at + last_rotation_names) tidak pernah
+# sampai ke DB produksi yang sudah ada — harus dijalankan manual via psql.
+# Semua file migrasi diverifikasi idempotent (IF NOT EXISTS / DO-guard
+# duplicate_object / ON CONFLICT DO NOTHING), jadi loop ini aman diulang
+# dan mencakup 0001 juga; urutan nama file = urutan kronologis.
+for mig in "$SRC_DIR"/backend/migrations/*.sql; do
+  say "Menerapkan migrasi $(basename "$mig")…"
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$mig"
+done
+say "Migrasi OK."
 
 # --- 7. systemd -----------------------------------------------------------
 cp "$SRC_DIR/deploy/systemd/aisenpai-api.service" /etc/systemd/system/

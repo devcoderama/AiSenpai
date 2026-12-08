@@ -706,6 +706,38 @@ Modul 10 Fase 2 (client native).
     via cookie tanpa Origin -> 403); diperbaiki — hanya mutasi (chat
     POST, delete conversation) yang dicek, GET read-only tidak.
 
+20. ✅ Bersih-bersih warning dead-code + installer jalankan migrasi
+    (8 Des ~08:35 WIB, lokal saja, BELUM di-push/deploy):
+    `cargo check` 16 warning dead-code -> 0, tanpa `#[allow(dead_code)]`
+    (semua dihapus, bukan disembunyikan): `models/mod.rs` —
+    `EmailOtp.attempts` + `ModelRow.slug` (field + kolom SELECT-nya;
+    batas percobaan OTP tetap dicek di SQL `attempts < 5`, batas 50
+    pesan tetap dicek via `list_messages` + `history.len()`),
+    `count_messages`, dan seluruh blok Modul 7 yang ternyata tidak
+    pernah dipanggil (`PlanPrice`, `get_plan_price`, struct `Payment`,
+    `create_payment`, `find_payment_for_user`,
+    `find_payment_by_reference`, `update_payment_order`,
+    `mark_payment_failed`, `record_webhook_event` — rute payment +
+    billing memakai SQL inline, bukan helper ini);
+    `services/guest.rs::hash_ip` (duplikat dari
+    `middleware/guest.rs::hash_ip` yang dipakai `chat.rs`);
+    `services/limits.rs::now_utc`; `services/tokopay.rs::CHANNELS` +
+    `valid_channel` (rute payment memakai `CONTRACT_CHANNELS` sendiri).
+    Verifikasi: `cargo check` 0 warning, `cargo test` 57/57.
+    Installer (`deploy/install-vps.sh` langkah 6b): sesudah `schema.sql`,
+    jalankan `backend/migrations/*.sql` berurutan nama file (psql +
+    `ON_ERROR_STOP=1`). Penyebab: installer HANYA menjalankan
+    `schema.sql`, yang cuma membuat tabel yang belum ada — kolom migrasi
+    0003 (`expiry_warned_at`, `last_rotation_names`) tidak sampai ke DB
+    produksi 8 Des 2026 dan harus dijalankan manual via psql. Ketiga
+    file migrasi diverifikasi idempotent (0001: `IF NOT EXISTS` +
+    DO-guard `duplicate_object` + `ON CONFLICT DO NOTHING`; 0002/0003:
+    `IF NOT EXISTS`), jadi loop aman diulang dan mencakup 0001. Klaim
+    agen auto-rotasi "skema 0003 ikut diterapkan installer" dicek:
+    TIDAK ADA di docs/05 butir 18 maupun docs/06 §16 (hanya di laporan
+    lisan agen) — tidak ada yang perlu dikoreksi di docs.
+    Yang BELUM: deploy VPS (installer baru + push).
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 - Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.

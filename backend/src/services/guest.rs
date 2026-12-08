@@ -2,7 +2,6 @@
 // Jendela 30 menit dihitung dari epoch UTC (mis. 00:00–00:30, 00:30–01:00).
 // IP mentah tidak pernah disimpan — hanya SHA-256 hash-nya.
 
-use crate::auth;
 use crate::error::AppError;
 use chrono::{DateTime, Utc};
 
@@ -56,9 +55,4 @@ pub async fn consume_guest_chat(
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-/// SHA-256 hex dari IP client. Satu-satunya bentuk IP yang disimpan.
-pub fn hash_ip(ip: &str) -> String {
-    auth::sha256_hex(ip)
 }

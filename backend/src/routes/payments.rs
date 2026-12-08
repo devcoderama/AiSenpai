@@ -40,9 +40,8 @@ use crate::services::billing;
 use crate::services::tokopay::{self, TokopayClient};
 
 /// Channel yang dijanjikan di kontrak (docs/01-requirements.md §5 +
-/// docs/03-api-contract.md §6). Tokopay sendiri mendukung lebih banyak
-/// (lihat services/tokopay.rs CHANNELS), tapi API ini hanya menerima
-/// yang sudah diputuskan aktif untuk merchant Rams.
+/// docs/03-api-contract.md §6). Tokopay sendiri mendukung lebih banyak,
+/// tapi API ini hanya menerima yang sudah diputuskan aktif untuk merchant Rams.
 const CONTRACT_CHANNELS: &[&str] = &[
     "QRIS",
     "BRIVA",

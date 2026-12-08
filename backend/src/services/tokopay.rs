@@ -13,38 +13,6 @@
 
 use uuid::Uuid;
 
-/// Channel pembayaran yang divalidasi dari daftar docs Tokopay
-/// (dipakai SubSenpai, sama untuk AiSenpai).
-pub const CHANNELS: &[&str] = &[
-    "BRIVA",
-    "BCAVA",
-    "BNIVA",
-    "MANDIRIVA",
-    "PERMATAVA",
-    "PERMATAVAA",
-    "CIMBVA",
-    "DANAMONVA",
-    "BSIVA",
-    "BNCVA",
-    "SHOPEEPAY",
-    "GOPAY",
-    "DANA",
-    "LINKAJA",
-    "QRIS",
-    "QRISREALTIME",
-    "QRIS_REALTIME_NOBU",
-    "ALFAMART",
-    "INDOMARET",
-    "TELKOMSEL",
-    "AXIS",
-    "XL",
-    "TRI",
-];
-
-pub fn valid_channel(channel: &str) -> bool {
-    CHANNELS.contains(&channel)
-}
-
 /// md5 hex dari "merchant_id:secret:reff_id".
 pub fn signature(merchant_id: &str, secret: &str, reff_id: &str) -> String {
     let digest = md5::compute(format!("{merchant_id}:{secret}:{reff_id}").as_bytes());

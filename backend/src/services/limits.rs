@@ -3,7 +3,7 @@
 // Role efektif dihitung dari DB setiap chat — bukan dari klaim JWT,
 // supaya perubahan role / habisnya VIP langsung berlaku.
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -148,9 +148,4 @@ pub async fn add_usage(
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-/// Waktu (UTC) saat ini — dipakai routes/chat untuk judul default, dll.
-pub fn now_utc() -> DateTime<Utc> {
-    Utc::now()
 }
