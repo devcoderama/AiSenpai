@@ -5,7 +5,7 @@ edition = "2021"
 description = "AiSenpai backend — Rust (Axum + SQLx + PostgreSQL). Chat AI via muse2api, role + limit token, Tokopay, auth tanpa password."
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio", "uuid", "chrono", "json"] }
 serde = { version = "1", features = ["derive"] }

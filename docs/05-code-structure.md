@@ -836,6 +836,98 @@ Modul 10 Fase 2 (client native).
     bug aplikasi. Yang BELUM: bukti visual di HP nyata +
     deploy (Vercel auto-deploy setelah push).
 
+24. ✅ Lampiran chat: foto/video/file (8 Des ~09:33 WIB, lokal
+    saja, BELUM di-push/deploy; permintaan Rams "tambahkan input
+    foto, vidio, dan file di chat nya"):
+    Kontrak (`docs/03` §2): `POST /api/uploads` multipart
+    (satu file per request, field `file`; auth sama seperti chat —
+    JWT cookie/Bearer ATAU tamu `X-Device-Id`) → 201
+    `{id, filename, mime, size, kind: image|video|file,
+    url: /api/uploads/{id}}`. `POST /api/chat` menerima
+    `attachments: [uuid]` (maks 5) — dikaitkan ke pesan user
+    TERAKHIR yang tersimpan; pesan itu boleh kosong (kirim foto
+    saja); satu upload hanya bisa dipakai sekali (UNIQUE
+    upload_id). `GET /api/conversations/{id}` mengembalikan tiap
+    pesan dengan `attachments: [{id, filename, mime, size, kind,
+    url}]`. `GET /api/uploads/{id}` hanya untuk pemilik (user yang
+    sama / device tamu yang sama; tamu lewat `?device=` karena
+    `<img>`/`<video>` tidak bisa kirim header) — bukan pemilik →
+    404 (sengaja, bukan 403); gambar/video `inline` + Range →
+    206, file lain `attachment` (unduh).
+    Batas: gambar ≤10 MB, video ≤100 MB, file lain ≤25 MB (lebih
+    → 400); MIME dideteksi dari ISI file (magic bytes), bukan
+    ekstensi; executable/script ditolak (exe/ELF/shebang/HTML/SVG/
+    JS + denylist ekstensi lapis kedua). Penyimpanan: disk VPS
+    `UPLOAD_DIR` (bawaan `/opt/aisenpai/uploads`, installer membuat
+    + `chown aisenpai`), nama file UUID acak; isi file TIDAK di
+    DB. DB: migrasi 0004 (idempoten, ikut loop installer) — tabel
+    `uploads` (id, user_id NULL FK cascade, guest_device_id,
+    filename, mime, size, kind, created_at; CHECK user_id OR
+    guest_device_id) + `message_attachments` (id, message_id FK
+    cascade, upload_id FK cascade UNIQUE, filename, mime, size,
+    kind, created_at); `schema.sql` diperbarui (total 19 tabel).
+    Backend (`services/uploads.rs` + `routes/uploads.rs`,
+    `routes/chat.rs`, `models/mod.rs`): `axum` fitur `multipart`
+    (multer); streaming upload cap keras 100 MB; handler upload
+    menurunkan batas efektif setelah sniff magic bytes awal;
+    `insert_message` kini mengembalikan Uuid; deskriptor
+    `[Lampiran: foto "kucing.jpg" (1,2 MB)]` ditempel ke pesan
+    user sebelum dikirim ke upstream (riwayat + pesan baru).
+    Web (`api.ts`: `Attachment`, `uploadAttachment` via XHR
+    — progres upload, 401 → refresh sekali lalu ulang,
+    `formatFileSize`, `attachmentSrc`, `ATTACH_LIMITS`,
+    `MAX_ATTACHMENTS=5`; `streamChat`/`fetchNonStream` menerima
+    `attachments?`; `ChatRoom.svelte`: popover `+` jadi 3 pilihan
+    Foto/Video/File — input native tersembunyi
+    (`accept="image/*"` + `capture="environment"` untuk foto,
+    `accept="video/*"`, tanpa filter untuk file), chip pratinjau
+    di atas composer (thumbnail object URL, progres %, tombol
+    hapus, status error), tombol kirim aktif bila ada teks ATAU
+    lampiran siap, bubble user menampilkan galeri lampiran
+    (gambar → ketuk = lightbox layar penuh; video inline
+    controls; file = kartu unduh), pesan tanpa teks hanya
+    menampilkan lampiran; gaya kaca mengikuti tema baru.
+    i18n: key `attachPhoto/attachVideo/attachFile/attachRemove/
+    attachUploading/attachTooBig/attachTypeNotAllowed/
+    attachTooMany/attachFailed/attachDownload/attachViewFull`
+    di ke-6 bahasa; `attachSoon` dihapus.
+    PERILAKU AI — BATASAN JUJUR: upstream text-only (muse2api +
+    native CDP hanya mengetik teks). AI TIDAK BISA melihat isi
+    foto/video/file — ia hanya menerima baris deskriptor (nama +
+    jenis + ukuran) sehingga bisa mengakui file itu dan merespons
+    dari nama + deskripsi user. Copy UI tidak menjanjikan vision.
+    Vision (AI benar-benar melihat foto) = Q9 / follow-up.
+    Edge case yang ditangani: bila stream kosong lalu fallback
+    non-stream jalan, lampiran sudah diklaim conversation yatim —
+    fallback dilewati (pesan lampiran tersimpan, user bisa
+    "Buat ulang" teks saja); `regenerate()` mengirim teks saja
+    (lampiran tetap di pesan aslinya).
+    Verifikasi: `cargo check` 0 error 0 warning; `cargo test`
+    71/71 (7 unit baru `services/uploads.rs` + 1 e2e
+    `routes::uploads::tests::uploads_e2e_guest` — upload PNG 201,
+    exe 400, JPEG 11 MB 400, chat lampiran-saja 200, serve pemilik
+    200 byte persis, device lain 404, `?device=` 200, Range
+    0-3 → 206, pakai-ulang 400); web `npm run check` 0 error
+    0 warning + build lolos; Playwright 21/21
+    (`~/workspace/tools/playwright-check/aisenpai-upload-check.js`
+    — mock API + dev server lokal): popover 3 pilihan, chip
+    pratinjau foto (thumbnail termuat), tombol kirim aktif dengan
+    lampiran saja, gambar tampil di bubble, mock menerima
+    attachments=[upl-1], balasan asisten muncul, lightbox buka
+    (gambar termuat) + tutup dengan Escape, reload menampilkan
+    gambar + video inline + kartu file (pesan tanpa teks hanya
+    menampilkan lampiran), 390px + 1280px, terang + gelap,
+    overflowX=false di semua viewport; screenshot di
+    `/tmp/aisenpai-upload-check/` (ephemeral);
+    `bash -n` installer OK + migrasi 0004 diuji idempoten 2x di
+    PG sementara (schema + 0004 2x → 19 tabel, kedua tabel baru
+    ada).
+    Yang BELUM / TODO: cleanup upload yatim (diunggah tapi tak
+    pernah dilampirkan — belum ada job); video besar tergantung
+    disk VPS (~33G kosong); `POST /v1/chat/completions` tetap
+    text-only (tanpa lampiran untuk client API); bukti visual di
+    HP nyata + deploy (push lalu installer VPS).
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 - Harga VIP Rp50.000 diskon 50% → Rp25.000 / 30 hari.

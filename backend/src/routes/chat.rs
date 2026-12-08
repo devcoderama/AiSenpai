@@ -32,6 +32,7 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::guest as guest_mw;
 use crate::models;
 use crate::services::{guest as guest_svc, limits, upstream};
+use crate::services::uploads as up;
 use crate::tokens;
 
 // ---------------------------------------------------------------------------
@@ -50,6 +51,11 @@ pub struct ChatRequest {
     pub model: String,
     #[serde(default)]
     pub messages: Vec<IncomingMessage>,
+    /// ID upload dari POST /api/uploads (maks 5) — dikaitkan ke pesan
+    /// user TERAKHIR di `messages`. Pesan itu boleh kosong (kirim
+    /// lampiran saja) asal ada lampiran.
+    #[serde(default)]
+    pub attachments: Vec<Uuid>,
     #[serde(default = "default_true")]
     pub stream: bool,
 }
@@ -81,7 +87,7 @@ fn conversation_response(c: &models::Conversation) -> ConversationResponse {
 // Caller: user login atau tamu
 // ---------------------------------------------------------------------------
 
-enum Caller {
+pub(crate) enum Caller {
     User {
         user: models::User,
         limits: limits::EffectiveLimits,
@@ -94,10 +100,11 @@ enum Caller {
 
 /// Tentukan siapa yang memanggil: user login atau tamu.
 /// `csrf_check` = true hanya untuk endpoint MUTASI (POST /api/chat,
-/// DELETE conversation): request via cookie di sana wajib lolos cek
-/// Origin/Referer. Endpoint GET (read-only) memanggil dengan false —
-/// cookie di sana tidak perlu cek CSRF (sesuai aturan docs/03 §0).
-async fn resolve_caller(
+/// DELETE conversation, POST /api/uploads): request via cookie di sana
+/// wajib lolos cek Origin/Referer. Endpoint GET (read-only) memanggil
+/// dengan false — cookie di sana tidak perlu cek CSRF (sesuai aturan
+/// docs/03 §0). Dipakai juga handler upload (pub(crate)).
+pub(crate) async fn resolve_caller(
     state: &AppState,
     headers: &HeaderMap,
     connect_ip: Option<String>,
@@ -159,22 +166,58 @@ pub async fn chat(
     }
 
     // 2. Validasi pesan masuk: tidak kosong, role system/user saja.
-    if req.messages.is_empty() {
+    //    Pesan user TERAKHIR boleh kosong bila ada lampiran (kirim foto
+    //    saja tanpa teks); pesan lain tetap wajib berisi teks. Tanpa
+    //    pesan user sama sekali, lampiran tidak punya tempat dikaitkan.
+    if req.messages.is_empty() && req.attachments.is_empty() {
         return Err(AppError::BadRequest(
             "messages tidak boleh kosong".to_string(),
         ));
     }
-    for m in &req.messages {
+    if !req.attachments.is_empty() && !req.messages.iter().any(|m| m.role == "user") {
+        return Err(AppError::BadRequest(
+            "lampiran butuh pesan user".to_string(),
+        ));
+    }
+    for (i, m) in req.messages.iter().enumerate() {
         if m.role != "system" && m.role != "user" {
             return Err(AppError::BadRequest(format!(
                 "role {} tidak boleh dikirim client",
                 m.role
             )));
         }
-        if m.content.trim().is_empty() {
+        let is_last_user =
+            m.role == "user" && req.messages[i + 1..].iter().all(|x| x.role != "user");
+        if m.content.trim().is_empty() && !(is_last_user && !req.attachments.is_empty()) {
             return Err(AppError::BadRequest(
                 "content pesan tidak boleh kosong".to_string(),
             ));
+        }
+    }
+
+    // 2b. Lampiran (bila ada): maks 5, harus milik pemanggil + belum
+    //     dipakai di pesan lain. Validasi DI SINI (sebelum conversation
+    //     dibuat) supaya id tidak valid tidak membuat conversation kosong.
+    let mut attachment_rows: Vec<models::UploadRow> = Vec::new();
+    if !req.attachments.is_empty() {
+        if req.attachments.len() > up::MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(AppError::BadRequest(format!(
+                "maksimal {} lampiran per pesan",
+                up::MAX_ATTACHMENTS_PER_MESSAGE
+            )));
+        }
+        let (uid, did) = match &caller {
+            Caller::User { user, .. } => (Some(user.id), None),
+            Caller::Guest { device_id, .. } => (None, Some(device_id.as_str())),
+        };
+        let rows = models::load_uploads_for_chat(&state.pool, &req.attachments, uid, did)
+            .await
+            .map_err(AppError::BadRequest)?;
+        // Urutan hasil query tidak dijamin — kembalikan ke urutan request.
+        for id in &req.attachments {
+            if let Some(r) = rows.iter().find(|r| &r.id == id) {
+                attachment_rows.push(r.clone());
+            }
         }
     }
 
@@ -267,17 +310,35 @@ pub async fn chat(
     }
 
     // 6. Susun pesan untuk upstream (history + pesan baru) + estimasi token.
+    //    Lampiran TIDAK BISA dilihat AI (upstream text-only) — yang dikirim
+    //    hanyalah baris deskriptor (nama + jenis + ukuran) yang ditempel ke
+    //    isi pesan, supaya AI bisa mengakui file itu ada. Isi yang TERSIMPAN
+    //    di DB tetap teks asli user (tanpa deskriptor); deskriptor dibangun
+    //    ulang tiap kali dari lampiran pesan itu.
+    let history_ids: Vec<Uuid> = history.iter().map(|m| m.id).collect();
+    let history_atts = models::list_attachments_for_messages(&state.pool, &history_ids).await?;
     let mut upstream_messages: Vec<upstream::UpstreamMessage> = history
         .iter()
         .map(|m| upstream::UpstreamMessage {
             role: m.role.clone(),
-            content: m.content.clone(),
+            content: match history_atts.get(&m.id) {
+                Some(list) if !list.is_empty() => {
+                    up::with_descriptors(&m.content, &triples_from_metas(list))
+                }
+                _ => m.content.clone(),
+            },
         })
         .collect();
-    for m in &req.messages {
+    let last_user_idx = req.messages.iter().rposition(|m| m.role == "user");
+    for (i, m) in req.messages.iter().enumerate() {
+        let content = if Some(i) == last_user_idx && !attachment_rows.is_empty() {
+            up::with_descriptors(&m.content, &triples_from_rows(&attachment_rows))
+        } else {
+            m.content.clone()
+        };
         upstream_messages.push(upstream::UpstreamMessage {
             role: m.role.clone(),
-            content: m.content.clone(),
+            content,
         });
     }
     let prompt_estimate: i64 = upstream_messages
@@ -290,12 +351,14 @@ pub async fn chat(
         limits::check_quota(&state.pool, user.id, prompt_estimate).await?;
     }
 
-    // 8. Simpan pesan user ke DB (dalam satu transaksi).
+    // 8. Simpan pesan user ke DB (dalam satu transaksi) + kaitkan lampiran
+    //    ke pesan user TERAKHIR.
     {
         let mut tx = state.pool.begin().await?;
-        for m in &req.messages {
+        let mut last_user_message_id: Option<Uuid> = None;
+        for (i, m) in req.messages.iter().enumerate() {
             let est = tokens::estimate_tokens(&m.content);
-            models::insert_message(
+            let mid = models::insert_message(
                 &mut tx,
                 conversation.id,
                 &m.role,
@@ -305,6 +368,12 @@ pub async fn chat(
                 0,
             )
             .await?;
+            if Some(i) == last_user_idx {
+                last_user_message_id = Some(mid);
+            }
+        }
+        if let (Some(mid), false) = (last_user_message_id, attachment_rows.is_empty()) {
+            models::link_attachments(&mut tx, mid, &attachment_rows).await?;
         }
         tx.commit().await?;
     }
@@ -374,13 +443,43 @@ pub async fn chat(
     }
 }
 
+/// Tiga serangkai (nama file, jenis, ukuran) untuk baris deskriptor
+/// prompt upstream — dari lampiran yang sudah tersimpan.
+fn triples_from_metas(metas: &[models::AttachmentMeta]) -> Vec<(String, up::AttachmentKind, u64)> {
+    metas
+        .iter()
+        .map(|a| {
+            (
+                a.filename.clone(),
+                match a.kind.as_str() {
+                    "image" => up::AttachmentKind::Image,
+                    "video" => up::AttachmentKind::Video,
+                    _ => up::AttachmentKind::File,
+                },
+                a.size as u64,
+            )
+        })
+        .collect()
+}
+
+/// Sama, dari baris uploads (lampiran baru yang belum dikaitkan).
+fn triples_from_rows(rows: &[models::UploadRow]) -> Vec<(String, up::AttachmentKind, u64)> {
+    rows.iter()
+        .map(|r| (r.filename.clone(), up::kind_for_mime(&r.mime), r.size as u64))
+        .collect()
+}
+
 /// Judul default conversation: 50 karakter pertama pesan user pertama.
+/// Pesan lampiran-saja (teks kosong) -> "Lampiran".
 fn default_title(messages: &[IncomingMessage]) -> String {
     let first = messages
         .iter()
         .find(|m| m.role == "user")
         .map(|m| m.content.trim())
         .unwrap_or("Chat baru");
+    if first.is_empty() {
+        return "Lampiran".to_string();
+    }
     first.chars().take(50).collect()
 }
 
@@ -547,10 +646,34 @@ pub async fn get_conversation(
     }
     .ok_or_else(|| AppError::NotFound("conversation tidak ditemukan".to_string()))?;
     let messages = models::list_messages(&state.pool, id).await?;
+    let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+    let atts = models::list_attachments_for_messages(&state.pool, &ids).await?;
+    let views: Vec<MessageView> = messages
+        .iter()
+        .map(|m| MessageView {
+            id: m.id,
+            conversation_id: m.conversation_id,
+            role: m.role.clone(),
+            content: m.content.clone(),
+            created_at: m.created_at.to_rfc3339(),
+            attachments: atts.get(&m.id).cloned().unwrap_or_default(),
+        })
+        .collect();
     Ok(Json(json!({
         "conversation": conversation_response(&conversation),
-        "messages": messages,
+        "messages": views,
     })))
+}
+
+/// Satu pesan + lampirannya (GET /api/conversations/:id).
+#[derive(Debug, Serialize)]
+struct MessageView {
+    id: Uuid,
+    conversation_id: Uuid,
+    role: String,
+    content: String,
+    created_at: String,
+    attachments: Vec<models::AttachmentMeta>,
 }
 
 pub async fn delete_conversation(

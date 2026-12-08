@@ -131,6 +131,58 @@ Request:
   terlalu panjang (free), `401` belum login dan bukan tamu,
   `429` kuota mingguan habis (login) atau jatah tamu habis (5/30 mnt),
   `502` upstream gagal.
+- **Lampiran (`attachments`)**: request boleh menyertakan
+  `"attachments": ["<uuid-upload>", ...]` (maks 5, ID dari
+  `POST /api/uploads`). Lampiran dikaitkan ke pesan user TERAKHIR
+  di `messages`; pesan itu boleh kosong (kirim foto saja tanpa teks)
+  asal ada lampiran. Pesan user lain tetap wajib berisi teks.
+  Lampiran yang sama tidak bisa dipakai dua kali / di dua pesan.
+  `GET /api/conversations/:id` mengembalikan tiap pesan dengan
+  `"attachments": [{"id","filename","mime","size","kind","url"}]`
+  (kosong bila tidak ada).
+- **Perilaku AI terhadap lampiran — BATASAN JUJUR**: upstream
+  text-only (muse2api + native CDP hanya mengetik teks). AI TIDAK
+  BISA melihat isi foto/video/file. Yang dikirim ke upstream hanyalah
+  baris deskriptor yang ditempel ke pesan user, mis.
+  `[Lampiran: foto "kucing.jpg" (1,2 MB)]` — supaya AI bisa mengakui
+  file itu ada dan merespons berdasarkan NAMA + deskripsi user, bukan
+  isinya. Vision (AI benar-benar melihat foto) adalah Q9 / follow-up,
+  BUKAN fase ini — UI tidak boleh menjanjikan vision.
+
+### Lampiran — `POST /api/uploads` dan `GET /api/uploads/:id`
+
+> ✅ TERIMPLEMENTASI (8 Des 2026). Dua tahap: unggah dulu, lalu
+> kirim `attachments` lewat `POST /api/chat`.
+
+**`POST /api/uploads`** — `multipart/form-data`, satu file per
+request (field `file`). Auth sama seperti chat: JWT cookie/Bearer
+ATAU tamu via `X-Device-Id` (mutasi via cookie wajib lolos cek CSRF).
+Response `201`:
+```json
+{"id": "uuid", "filename": "kucing.jpg", "mime": "image/jpeg",
+ "size": 1234567, "kind": "image", "url": "/api/uploads/<uuid>"}
+```
+- `kind`: `image` | `video` | `file` (dari MIME hasil sniffing).
+- Batas: maks 5 lampiran/pesan; gambar ≤10 MB, video ≤100 MB,
+  file lain ≤25 MB (lebih → `400`); tipe dikenali dari ISI file
+  (magic bytes), bukan ekstensi — tipe tak dikenal → `400`;
+  executable/script ditolak (exe/ELF/shell/JS/HTML/SVG → `400`).
+  Gambar yang diterima: jpeg/png/gif/webp; video: mp4/webm/mov.
+  File lain: pdf/zip/txt/dokumen umum/audio.
+- Penyimpanan: disk VPS (`UPLOAD_DIR`, default
+  `/opt/aisenpai/uploads`), nama file acak UUID (tanpa path
+  traversal); isi file TIDAK disimpan di DB. Upload yang belum
+  dikaitkan ke pesan manapun (yatim) belum dibersihkan otomatis
+  (TODO: job bersih-bersih).
+
+**`GET /api/uploads/:id`** — menyajikan file HANYA untuk pemilik
+(user yang sama / device tamu yang sama). Tamu memuat gambar/video
+lewat `<img>`/`<video>` tanpa header: boleh pakai query
+`?device=<device-id>` (device id adalah kredensial tamu — sama
+seperti header `X-Device-Id`). `Content-Type` dari MIME tersimpan;
+gambar/video `inline` (mendukung `Range` → `206` untuk video),
+file lain `attachment` (unduh). Bukan pemilik → `404` (sengaja
+disamarkan, bukan 403).
 
 ### `GET /api/conversations` — daftar chat user/tamu (paginasi)
 ### `GET /api/conversations/:id` — satu chat + pesannya

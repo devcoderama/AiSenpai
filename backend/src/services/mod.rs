@@ -7,3 +7,4 @@ pub mod mail;
 pub mod native;
 pub mod tokopay;
 pub mod upstream;
+pub mod uploads;

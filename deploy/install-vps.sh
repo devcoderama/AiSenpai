@@ -112,7 +112,10 @@ fi
 
 # --- 2. User sistem ----------------------------------------------------
 id aisenpai >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin aisenpai
-mkdir -p "$APP_DIR" "$ENV_DIR" "$APP_DIR/backups"
+# Lampiran chat (foto/video/file): direktori penyimpanan backend
+# (env UPLOAD_DIR, bawaan /opt/aisenpai/uploads). Pemilik diatur di bawah
+# oleh chown -R aisenpai:aisenpai "$APP_DIR".
+mkdir -p "$APP_DIR" "$ENV_DIR" "$APP_DIR/backups" "$APP_DIR/uploads"
 
 # --- 3. Database + env (rahasia dibuat DI VPS ini, hanya sekali) -------
 FRESH_INSTALL=0
@@ -248,7 +251,7 @@ set -a; . "$ENV_FILE"; set +a
 # membuat server hanya mengirim WARNING ke atas — error tetap tampil dan
 # ON_ERROR_STOP tetap menggagalkan jalan bila ada SQL yang gagal.
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "SET client_min_messages TO WARNING" -f "$SRC_DIR/backend/schema.sql"
-say "Skema OK (17 tabel + seed muse-spark & paket VIP)."
+say "Skema OK (19 tabel + seed muse-spark & paket VIP)."
 # --- 6b. Migrasi berurutan (idempoten — aman diulang) ----------------------
 # schema.sql di atas HANYA membuat tabel yang belum ada (CREATE TABLE IF
 # NOT EXISTS) — perubahan pada tabel yang SUDAH ada (kolom baru, dsb.)

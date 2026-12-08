@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -25,6 +25,7 @@ pub mod keys;
 pub mod oauth;
 pub mod openai;
 pub mod payments;
+pub mod uploads;
 
 /// State yang dibawa setiap handler. PgPool dan Config itu Clone
 /// (Config dibungkus Arc), jadi router bisa membagikannya ke semua
@@ -63,6 +64,14 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/keys/{id}", axum::routing::delete(keys::revoke_key))
         .route("/v1/chat/completions", post(openai::chat_completions))
         .route("/api/chat", post(chat::chat))
+        // Lampiran chat (8 Des 2026): upload dimatikan dari body limit
+        // default Axum (2 MB) — batas ukuran ditegakkan sendiri per jenis
+        // file di handler (gambar 10 MB / video 100 MB / lain 25 MB).
+        .route(
+            "/api/uploads",
+            post(uploads::upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/uploads/{id}", get(uploads::serve))
         .route("/api/conversations", get(chat::list_conversations))
         .route(
             "/api/conversations/{id}",

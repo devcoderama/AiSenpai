@@ -361,6 +361,47 @@ CREATE INDEX IF NOT EXISTS idx_messages_conversation_created
   ON messages (conversation_id, created_at ASC);
 
 -- ---------------------------------------------------------------------------
+-- uploads — jejak pemilik tiap file yang diunggah (Modul lampiran, 8 Des 2026).
+-- Isi file TIDAK disimpan di DB — hanya metadata; file hidup di disk
+-- (UPLOAD_DIR), nama acak UUID. user_id ATAU guest_device_id wajib terisi.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS uploads (
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id          UUID REFERENCES users (id) ON DELETE CASCADE,
+  guest_device_id  TEXT,
+  filename         TEXT NOT NULL,
+  mime             TEXT NOT NULL,
+  size             BIGINT NOT NULL CHECK (size > 0),
+  kind             TEXT NOT NULL CHECK (kind IN ('image', 'video', 'file')),
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT uploads_owner CHECK (user_id IS NOT NULL OR guest_device_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_uploads_user_created
+  ON uploads (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_uploads_guest_created
+  ON uploads (guest_device_id, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- message_attachments — kaitan lampiran ke pesan user.
+-- Satu upload hanya boleh dikaitkan ke SATU pesan (UNIQUE upload_id).
+-- Metadata didenormalisasi dari uploads supaya GET conversation tidak
+-- perlu JOIN ke uploads.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS message_attachments (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  message_id  UUID NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  upload_id   UUID NOT NULL REFERENCES uploads (id) ON DELETE CASCADE,
+  filename    TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  size        BIGINT NOT NULL CHECK (size > 0),
+  kind        TEXT NOT NULL CHECK (kind IN ('image', 'video', 'file')),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT message_attachments_upload_unique UNIQUE (upload_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_attachments_message
+  ON message_attachments (message_id, created_at ASC);
+
+-- ---------------------------------------------------------------------------
 -- user_token_usage_weekly — agregat kuota mingguan per user.
 -- PK (user_id, week_start). week_start = Senin (UTC), lihat week_monday().
 -- total_tokens = SUM(prompt+completion estimasi) minggu itu.

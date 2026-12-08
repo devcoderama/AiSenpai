@@ -406,6 +406,7 @@ pub async fn list_messages(
 }
 
 /// Simpan satu pesan. Dipakai di dalam transaksi pemakaian (lihat chat.rs).
+/// Mengembalikan id pesan (dipakai mengaitkan lampiran ke pesan user).
 pub async fn insert_message(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     conversation_id: Uuid,
@@ -414,11 +415,11 @@ pub async fn insert_message(
     model_slug: &str,
     prompt_tokens: i64,
     completion_tokens: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<Uuid, sqlx::Error> {
+    let id: Uuid = sqlx::query_scalar(
         "INSERT INTO messages (conversation_id, role, content, model_slug, \
          prompt_tokens_estimated, completion_tokens_estimated) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(conversation_id)
     .bind(role)
@@ -426,13 +427,207 @@ pub async fn insert_message(
     .bind(model_slug)
     .bind(prompt_tokens)
     .bind(completion_tokens)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
     sqlx::query("UPDATE conversations SET updated_at = now() WHERE id = $1")
         .bind(conversation_id)
         .execute(&mut **tx)
         .await?;
+    Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// Lampiran chat (foto/video/file) — 8 Des 2026.
+// ---------------------------------------------------------------------------
+
+/// Satu lampiran seperti dikembalikan API (dipakai GET conversation +
+/// respons upload). `url` selalu `/api/uploads/<id>` (id UPLOAD, bukan
+/// id baris message_attachments).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AttachmentMeta {
+    pub id: Uuid,
+    pub filename: String,
+    pub mime: String,
+    pub size: i64,
+    pub kind: String,
+    pub url: String,
+}
+
+impl AttachmentMeta {
+    pub fn from_upload_parts(
+        upload_id: Uuid,
+        filename: &str,
+        mime: &str,
+        size: i64,
+        kind: &str,
+    ) -> Self {
+        Self {
+            id: upload_id,
+            filename: filename.to_string(),
+            mime: mime.to_string(),
+            size,
+            kind: kind.to_string(),
+            url: format!("/api/uploads/{upload_id}"),
+        }
+    }
+}
+
+/// Baris tabel `uploads` (jejak pemilik file).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct UploadRow {
+    pub id: Uuid,
+    pub user_id: Option<Uuid>,
+    pub guest_device_id: Option<String>,
+    pub filename: String,
+    pub mime: String,
+    pub size: i64,
+    pub kind: String,
+}
+
+/// Simpan jejak upload (file SUDAH lolos validasi + tersimpan di disk).
+/// `id` dibuat handler (nama file di disk = id ini) lalu dimasukkan
+/// eksplisit — bukan DEFAULT gen_random_uuid().
+pub async fn create_upload(
+    pool: &PgPool,
+    id: Uuid,
+    user_id: Option<Uuid>,
+    guest_device_id: Option<&str>,
+    filename: &str,
+    mime: &str,
+    size: i64,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO uploads (id, user_id, guest_device_id, filename, mime, size, kind) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(guest_device_id)
+    .bind(filename)
+    .bind(mime)
+    .bind(size)
+    .bind(kind)
+    .execute(pool)
+    .await?;
     Ok(())
+}
+
+/// Cari satu upload (untuk serve + validasi kepemilikan).
+pub async fn find_upload(pool: &PgPool, id: Uuid) -> Result<Option<UploadRow>, sqlx::Error> {
+    sqlx::query_as::<_, UploadRow>(
+        "SELECT id, user_id, guest_device_id, filename, mime, size, kind \
+         FROM uploads WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Muat upload-upload untuk dikaitkan ke pesan chat: harus ADA SEMUA,
+/// milik pemanggil (user_id ATAU guest_device_id cocok), dan BELUM
+/// dikaitkan ke pesan manapun. Err(String) = pesan user (Indonesia).
+/// Dipanggil SEBELUM conversation dibuat — id tidak valid tidak boleh
+/// membuat conversation kosong.
+pub async fn load_uploads_for_chat(
+    pool: &PgPool,
+    ids: &[Uuid],
+    user_id: Option<Uuid>,
+    guest_device_id: Option<&str>,
+) -> Result<Vec<UploadRow>, String> {
+    let rows: Vec<UploadRow> = sqlx::query_as::<_, UploadRow>(
+        "SELECT id, user_id, guest_device_id, filename, mime, size, kind \
+         FROM uploads WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("database error: {e}"))?;
+    if rows.len() != ids.len() {
+        return Err("salah satu lampiran tidak ditemukan".to_string());
+    }
+    for r in &rows {
+        let owned = match (user_id, r.user_id) {
+            (Some(uid), Some(ruid)) => uid == ruid,
+            _ => false,
+        } || match (guest_device_id, r.guest_device_id.as_deref()) {
+            (Some(d), Some(rd)) => d == rd,
+            _ => false,
+        };
+        if !owned {
+            return Err("salah satu lampiran bukan milik Anda".to_string());
+        }
+    }
+    let used: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT upload_id FROM message_attachments WHERE upload_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("database error: {e}"))?;
+    if !used.is_empty() {
+        return Err("salah satu lampiran sudah dipakai di pesan lain".to_string());
+    }
+    Ok(rows)
+}
+
+/// Kaitkan upload-upload ke satu pesan (dalam transaksi yang sama dengan
+/// INSERT pesan). Metadata didenormalisasi dari uploads.
+pub async fn link_attachments(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    message_id: Uuid,
+    uploads: &[UploadRow],
+) -> Result<(), sqlx::Error> {
+    for u in uploads {
+        sqlx::query(
+            "INSERT INTO message_attachments (message_id, upload_id, filename, mime, size, kind) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(message_id)
+        .bind(u.id)
+        .bind(&u.filename)
+        .bind(&u.mime)
+        .bind(u.size)
+        .bind(&u.kind)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Lampiran per pesan (untuk GET conversation + deskriptor upstream).
+/// Kunci = message_id.
+pub async fn list_attachments_for_messages(
+    pool: &PgPool,
+    message_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Vec<AttachmentMeta>>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        message_id: Uuid,
+        upload_id: Uuid,
+        filename: String,
+        mime: String,
+        size: i64,
+        kind: String,
+    }
+    if message_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
+        "SELECT message_id, upload_id, filename, mime, size, kind \
+         FROM message_attachments WHERE message_id = ANY($1) ORDER BY created_at ASC",
+    )
+    .bind(message_ids)
+    .fetch_all(pool)
+    .await?;
+    let mut map: std::collections::HashMap<Uuid, Vec<AttachmentMeta>> =
+        std::collections::HashMap::new();
+    for r in rows {
+        map.entry(r.message_id).or_default().push(
+            AttachmentMeta::from_upload_parts(r.upload_id, &r.filename, &r.mime, r.size, &r.kind),
+        );
+    }
+    Ok(map)
 }
 
 /// Soft-delete conversation. Mengembalikan true bila ada baris yang diubah.

@@ -75,6 +75,12 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
    `install-vps.sh` soal Cloudflare Flexible).
 9. Cek `/healthz` dan laporkan status.
 
+Lampiran chat (foto/video/file) disimpan di disk VPS
+`/opt/aisenpai/uploads` (env `UPLOAD_DIR` bila diubah; installer membuat
+direktori itu dengan pemilik `aisenpai`). Batas: gambar ≤10 MB, video
+≤100 MB, file lain ≤25 MB, maks 5 lampiran/pesan. Video besar tergantung
+ruang disk VPS — pantau `df -h /opt/aisenpai`.
+
 ### Sesudah installer jalan
 
 ```bash

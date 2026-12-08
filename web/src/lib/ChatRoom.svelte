@@ -7,8 +7,11 @@
 	import { onDestroy, onMount } from 'svelte';
 	import {
 		ApiError,
+		ATTACH_LIMITS,
+		attachmentSrc,
 		authUser,
 		deleteConversation,
+		formatFileSize,
 		getConversation,
 		getModels,
 		getStoredUser,
@@ -16,7 +19,10 @@
 		isLoggedIn,
 		listConversations,
 		logout,
+		MAX_ATTACHMENTS,
 		streamChat,
+		uploadAttachment,
+		type Attachment,
 		type ChatMessage,
 		type Conversation,
 		type Model,
@@ -61,6 +67,101 @@
 	let copiedIndex = $state<number | null>(null);
 	let copiedLink = $state(false);
 	let readingIndex = $state<number | null>(null);
+
+	// --- Lampiran (foto/video/file) ---
+	interface PendingAttachment {
+		key: string;
+		file: File;
+		name: string;
+		kind: 'image' | 'video' | 'file';
+		size: number;
+		status: 'uploading' | 'ready' | 'error';
+		progress: number;
+		serverId: string | null;
+		serverUrl: string | null;
+		/** Pratinjau lokal (object URL) — dipakai sebelum URL server ada. */
+		previewUrl: string | null;
+	}
+	let pending = $state<PendingAttachment[]>([]);
+	let photoInput: HTMLInputElement | undefined = $state();
+	let videoInput: HTMLInputElement | undefined = $state();
+	let fileInput: HTMLInputElement | undefined = $state();
+	let lightbox = $state<Attachment | null>(null);
+	let lightboxEl: HTMLDivElement | undefined = $state();
+	let readyAttachments = $derived(pending.filter((p) => p.status === 'ready'));
+
+	// Saat lightbox terbuka, pindahkan fokus ke dalamnya supaya Escape
+	// (dan Enter/Spasi) dari keyboard menutupnya.
+	$effect(() => {
+		if (lightbox && lightboxEl) lightboxEl.focus();
+	});
+
+	function kindForFile(file: File): 'image' | 'video' | 'file' {
+		if (file.type.startsWith('image/')) return 'image';
+		if (file.type.startsWith('video/')) return 'video';
+		return 'file';
+	}
+
+	function attachLimit(kind: 'image' | 'video' | 'file'): number {
+		return ATTACH_LIMITS[kind];
+	}
+
+	function pickFiles(kind: 'photo' | 'video' | 'file') {
+		closeAllMenus();
+		if (kind === 'photo') photoInput?.click();
+		else if (kind === 'video') videoInput?.click();
+		else fileInput?.click();
+	}
+
+	async function onFilesSelected(files: FileList | null) {
+		if (!files || files.length === 0) return;
+		for (const file of Array.from(files)) {
+			if (pending.length >= MAX_ATTACHMENTS) {
+				error = $dict.chat.attachTooMany;
+				break;
+			}
+			const kind = kindForFile(file);
+			const limit = attachLimit(kind);
+			if (file.size > limit) {
+				error = $dict.chat.attachTooBig(formatFileSize(limit));
+				continue;
+			}
+			const key = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+			const item: PendingAttachment = {
+				key,
+				file,
+				name: file.name,
+				kind,
+				size: file.size,
+				status: 'uploading',
+				progress: 0,
+				serverId: null,
+				serverUrl: null,
+				previewUrl:
+					kind === 'file' ? null : URL.createObjectURL(file)
+			};
+			pending = [...pending, item];
+			try {
+				const att = await uploadAttachment(file, (pct) => {
+					pending = pending.map((p) => (p.key === key ? { ...p, progress: pct } : p));
+				});
+				pending = pending.map((p) =>
+					p.key === key
+						? { ...p, status: 'ready', progress: 100, serverId: att.id, serverUrl: att.url }
+						: p
+				);
+			} catch {
+				pending = pending.map((p) => (p.key === key ? { ...p, status: 'error' } : p));
+				error = $dict.chat.attachFailed;
+			}
+		}
+	}
+
+	function removePending(key: string) {
+		const item = pending.find((p) => p.key === key);
+		if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+		pending = pending.filter((p) => p.key !== key);
+	}
 
 	function lsGet(key: string): string | null {
 		try {
@@ -338,19 +439,28 @@
 		textarea.style.height = Math.min(textarea.scrollHeight, 200) + 'px';
 	}
 
-	async function sendInternal(text: string) {
-		if (!text || streaming) return;
+	async function sendInternal(
+		text: string,
+		attachmentIds: string[] = [],
+		localAttachments: Attachment[] = []
+	) {
+		if ((!text && attachmentIds.length === 0) || streaming) return;
 		if (text.length > 4000 && (!usage || usage.role === 'free')) {
 			error = $dict.chat.freeLimitError;
 			return;
 		}
 		error = '';
-		messages = [...messages, { role: 'user', content: text }];
+		messages = [...messages, { role: 'user', content: text, attachments: localAttachments }];
 		const assistantIndex = messages.length;
 		messages = [...messages, { role: 'assistant', content: '' }];
 		streaming = true;
 		await streamChat(
-			{ conversation_id: conversationId, model, messages: [{ role: 'user', content: text }] },
+			{
+				conversation_id: conversationId,
+				model,
+				messages: [{ role: 'user', content: text }],
+				attachments: attachmentIds.length ? attachmentIds : undefined
+			},
 			{
 				onMeta: (cid) => {
 					conversationId = cid;
@@ -391,10 +501,25 @@
 
 	async function send() {
 		const text = input.trim();
-		if (!text || streaming) return;
+		if ((!text && readyAttachments.length === 0) || streaming) return;
+		const atts = readyAttachments;
+		const ids = atts
+			.map((a) => a.serverId)
+			.filter((x): x is string => x !== null);
+		const local: Attachment[] = atts.map((a) => ({
+			id: a.serverId ?? a.key,
+			filename: a.name,
+			mime: a.file.type || 'application/octet-stream',
+			size: a.size,
+			kind: a.kind,
+			url: a.serverUrl ?? ''
+		}));
+		// Bersihkan chip + bebaskan pratinjau lokal (URL server dipakai sesudahnya).
+		for (const a of atts) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+		pending = pending.filter((p) => p.status !== 'ready');
 		input = '';
 		autoresize();
-		await sendInternal(text);
+		await sendInternal(text, ids, local);
 	}
 
 	async function sendPrompt(prompt: string) {
@@ -502,6 +627,47 @@
 
 {#snippet composerZone()}
 	<div class="composer-zone">
+		{#if pending.length}
+			<div class="pending-chips">
+				{#each pending as p (p.key)}
+					<div class="chip" class:chip-error={p.status === 'error'}>
+						{#if p.kind === 'image' && p.previewUrl}
+							<img class="chip-thumb" src={p.previewUrl} alt={p.name} />
+						{:else if p.kind === 'video' && p.previewUrl}
+							<video class="chip-thumb" src={p.previewUrl} muted playsinline>
+								<track kind="captions" />
+							</video>
+						{:else}
+							<span class="chip-file-icon" aria-hidden="true">
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+							</span>
+						{/if}
+						<span class="chip-meta">
+							<span class="chip-name">{p.name}</span>
+							<span class="chip-size">
+								{p.status === 'uploading'
+									? `${$dict.chat.attachUploading} ${p.progress}%`
+									: p.status === 'error'
+										? $dict.chat.attachFailed
+										: formatFileSize(p.size)}
+							</span>
+						</span>
+						{#if p.status === 'uploading'}
+							<span class="chip-progress" style="width: {p.progress}%"></span>
+						{/if}
+						<button
+							type="button"
+							class="chip-remove"
+							aria-label={$dict.chat.attachRemove}
+							title={$dict.chat.attachRemove}
+							onclick={() => removePending(p.key)}
+						>
+							×
+						</button>
+					</div>
+				{/each}
+			</div>
+		{/if}
 		<form
 			class="composer"
 			onsubmit={(e) => {
@@ -520,10 +686,51 @@
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
 				</button>
 				{#if openMenu === 'attach'}
-					<div class="popover attach-pop">
-						<p class="small muted">{$dict.chat.attachSoon}</p>
+					<div class="popover attach-pop" role="menu">
+						<button type="button" class="attach-item" onclick={() => pickFiles('photo')}>
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></svg>
+							<span>{$dict.chat.attachPhoto}</span>
+						</button>
+						<button type="button" class="attach-item" onclick={() => pickFiles('video')}>
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" /></svg>
+							<span>{$dict.chat.attachVideo}</span>
+						</button>
+						<button type="button" class="attach-item" onclick={() => pickFiles('file')}>
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+							<span>{$dict.chat.attachFile}</span>
+						</button>
 					</div>
 				{/if}
+				<input
+					bind:this={photoInput}
+					type="file"
+					accept="image/*"
+					capture="environment"
+					hidden
+					onchange={(e) => {
+						onFilesSelected(e.currentTarget.files);
+						e.currentTarget.value = '';
+					}}
+				/>
+				<input
+					bind:this={videoInput}
+					type="file"
+					accept="video/*"
+					hidden
+					onchange={(e) => {
+						onFilesSelected(e.currentTarget.files);
+						e.currentTarget.value = '';
+					}}
+				/>
+				<input
+					bind:this={fileInput}
+					type="file"
+					hidden
+					onchange={(e) => {
+						onFilesSelected(e.currentTarget.files);
+						e.currentTarget.value = '';
+					}}
+				/>
 			</div>
 			<textarea
 				bind:this={textarea}
@@ -541,9 +748,9 @@
 			></textarea>
 			<button
 				class="send-btn"
-				class:idle={!input.trim()}
+				class:idle={!input.trim() && readyAttachments.length === 0}
 				type="submit"
-				disabled={streaming || !input.trim()}
+				disabled={streaming || (!input.trim() && readyAttachments.length === 0)}
 				aria-label={$dict.chat.send}
 				title={$dict.chat.send}
 			>
@@ -858,7 +1065,59 @@
 					{#each messages as m, i (i)}
 						{#if m.role === 'user'}
 							<div class="msg user">
-								<div class="msg-content">{m.content}</div>
+								{#if m.attachments?.length}
+									<div class="att-gallery">
+										{#each m.attachments as att (att.id)}
+											{#if att.kind === 'image'}
+												<button
+													type="button"
+													class="att-img-btn"
+													aria-label={$dict.chat.attachViewFull}
+													title={att.filename}
+													onclick={() => (lightbox = att)}
+												>
+													<img
+														class="att-img"
+														src={attachmentSrc(att)}
+														alt={att.filename}
+														loading="lazy"
+													/>
+												</button>
+											{:else if att.kind === 'video'}
+												<video
+													class="att-video"
+													src={attachmentSrc(att)}
+													controls
+													preload="metadata"
+													playsinline
+												>
+													<!-- Video unggahan user tidak punya caption. -->
+													<track kind="captions" />
+												</video>
+											{:else}
+												<a
+													class="att-file"
+													href={attachmentSrc(att)}
+													download={att.filename}
+													title={att.filename}
+												>
+													<span class="att-file-icon" aria-hidden="true">
+														<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
+													</span>
+													<span class="att-file-meta">
+														<span class="att-file-name">{att.filename}</span>
+														<span class="att-file-size">
+															{formatFileSize(att.size)} · {$dict.chat.attachDownload}
+														</span>
+													</span>
+												</a>
+											{/if}
+										{/each}
+									</div>
+								{/if}
+								{#if m.content}
+									<div class="msg-content">{m.content}</div>
+								{/if}
 							</div>
 						{:else if m.content}
 							<div class="msg assistant">
@@ -940,6 +1199,34 @@
 			{@render composerZone()}
 		{/if}
 	</section>
+
+	{#if lightbox}
+		<div
+			bind:this={lightboxEl}
+			class="lightbox"
+			role="dialog"
+			aria-label={lightbox.filename}
+			tabindex="0"
+			onclick={() => (lightbox = null)}
+			onkeydown={(e) => {
+				if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+					e.preventDefault();
+					lightbox = null;
+				}
+			}}
+		>
+			<img src={attachmentSrc(lightbox)} alt={lightbox.filename} />
+			<span class="lightbox-caption">{lightbox.filename}</span>
+			<button
+				type="button"
+				class="lightbox-close"
+				aria-label={$dict.common.close}
+				onclick={() => (lightbox = null)}
+			>
+				×
+			</button>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -1287,9 +1574,6 @@
 		left: 0;
 		min-width: 240px;
 	}
-	.attach-pop p {
-		margin: 0.4rem 0.5rem;
-	}
 	.model-pop,
 	.title-pop {
 		top: calc(100% + 6px);
@@ -1404,6 +1688,198 @@
 		max-width: 70%;
 		white-space: pre-wrap;
 		word-break: break-word;
+	}
+
+	/* ---------- Lampiran: chip pratinjau + galeri bubble + lightbox ---------- */
+	.pending-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		margin-bottom: 0.5rem;
+	}
+	.chip {
+		/* Kaca: chip mengambang di atas composer. */
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		max-width: 100%;
+		padding: 0.4rem 1.6rem 0.4rem 0.4rem;
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-border);
+		border-radius: 12px;
+		overflow: hidden;
+	}
+	.chip-error {
+		border-color: var(--danger);
+	}
+	.chip-thumb {
+		width: 40px;
+		height: 40px;
+		object-fit: cover;
+		border-radius: 8px;
+		flex-shrink: 0;
+		background: var(--bg-2);
+	}
+	.chip-file-icon {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 40px;
+		height: 40px;
+		border-radius: 8px;
+		background: var(--bg-2);
+		color: var(--muted);
+		flex-shrink: 0;
+	}
+	.chip-file-icon svg {
+		width: 1.2rem;
+		height: 1.2rem;
+	}
+	.chip-meta {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.chip-name {
+		font-size: 0.85rem;
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		max-width: 180px;
+	}
+	.chip-size {
+		font-size: 0.75rem;
+		color: var(--muted);
+	}
+	.chip-progress {
+		position: absolute;
+		left: 0;
+		bottom: 0;
+		height: 3px;
+		background: var(--link);
+		transition: width 0.2s ease;
+	}
+	.chip-remove {
+		position: absolute;
+		top: 0.1rem;
+		right: 0.3rem;
+		border: none;
+		background: none;
+		color: var(--muted);
+		font-size: 1.1rem;
+		line-height: 1;
+		cursor: pointer;
+		padding: 0.1rem 0.2rem;
+	}
+	.chip-remove:hover {
+		color: var(--text);
+	}
+	.att-gallery {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		max-width: 70%;
+		align-items: flex-end;
+	}
+	.att-img-btn {
+		padding: 0;
+		border: none;
+		background: none;
+		cursor: zoom-in;
+		max-width: 100%;
+	}
+	.att-img {
+		display: block;
+		max-width: 320px;
+		max-height: 320px;
+		width: 100%;
+		border-radius: 16px;
+		object-fit: cover;
+	}
+	.att-video {
+		display: block;
+		max-width: 320px;
+		width: 100%;
+		border-radius: 16px;
+		background: #000;
+	}
+	.att-file {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		padding: 0.6rem 0.8rem;
+		border-radius: 16px;
+		background: var(--bubble-user);
+		color: var(--text);
+		text-decoration: none;
+		max-width: 320px;
+	}
+	.att-file:hover {
+		filter: brightness(0.97);
+	}
+	.att-file-icon {
+		display: flex;
+		flex-shrink: 0;
+		color: var(--muted);
+	}
+	.att-file-icon svg {
+		width: 1.4rem;
+		height: 1.4rem;
+	}
+	.att-file-meta {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.att-file-name {
+		font-size: 0.88rem;
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.att-file-size {
+		font-size: 0.75rem;
+		color: var(--muted);
+	}
+	.lightbox {
+		position: fixed;
+		inset: 0;
+		z-index: 100;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 0.75rem;
+		padding: 1rem;
+		background: rgba(0, 0, 0, 0.85);
+		cursor: zoom-out;
+	}
+	.lightbox img {
+		max-width: 100%;
+		max-height: 85dvh;
+		border-radius: 12px;
+		object-fit: contain;
+	}
+	.lightbox-caption {
+		color: #fff;
+		font-size: 0.85rem;
+		word-break: break-all;
+	}
+	.lightbox-close {
+		position: absolute;
+		top: 0.75rem;
+		right: 1rem;
+		border: none;
+		background: none;
+		color: #fff;
+		font-size: 2rem;
+		line-height: 1;
+		cursor: pointer;
 	}
 	.msg.assistant .msg-content {
 		white-space: normal;

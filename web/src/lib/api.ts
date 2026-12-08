@@ -32,6 +32,17 @@ export interface ChatMessage {
 	role: 'user' | 'assistant' | 'system';
 	content: string;
 	created_at?: string;
+	attachments?: Attachment[];
+}
+
+/** Satu lampiran (dari POST /api/uploads / GET conversation). */
+export interface Attachment {
+	id: string;
+	filename: string;
+	mime: string;
+	size: number;
+	kind: 'image' | 'video' | 'file';
+	url: string;
 }
 
 export interface Usage {
@@ -366,7 +377,12 @@ export interface StreamCallbacks {
  * diakhiri `data: [DONE]`.
  */
 export async function streamChat(
-	body: { conversation_id: string | null; model: string; messages: ChatMessage[] },
+	body: {
+		conversation_id: string | null;
+		model: string;
+		messages: ChatMessage[];
+		attachments?: string[];
+	},
 	cb: StreamCallbacks,
 	fallbackNonStream = true
 ): Promise<void> {
@@ -391,7 +407,12 @@ export async function streamChat(
 	// dibuat baru (conversation_id null) supaya pesan user tidak
 	// tersimpan dua kali di conversation yang sama.
 	const fetchNonStream = async (
-		reqBody: { conversation_id: string | null; model: string; messages: ChatMessage[] } = body
+		reqBody: {
+			conversation_id: string | null;
+			model: string;
+			messages: ChatMessage[];
+			attachments?: string[];
+		} = body
 	): Promise<boolean> => {
 		try {
 			const data = await apiFetch<{
@@ -443,6 +464,11 @@ export async function streamChat(
 	// yatim itu dihapus supaya tidak menggantung tanpa balasan.
 	const fallbackAfterEmptyStream = async (): Promise<void> => {
 		if (gotAnyToken || !fallbackNonStream) return;
+		// Lampiran sudah diklaim pesan di conversation yatim (metaId):
+		// coba-ulang non-stream akan 400 ("sudah dipakai") dan menghapus
+		// conversation yatim akan menghilangkan pesan lampiran user.
+		// Biarkan pesan tersimpan; user bisa "Buat ulang" (teks saja).
+		if (body.attachments?.length) return;
 		const orphanId = metaId;
 		await fetchNonStream({ ...body, conversation_id: null });
 		if (orphanId) {
@@ -509,6 +535,90 @@ export async function streamChat(
 	} catch (e) {
 		if (cb.onError) cb.onError(e instanceof Error ? e : new Error(String(e)));
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Lampiran (foto/video/file) — POST /api/uploads (multipart)
+// ---------------------------------------------------------------------------
+
+/** Batas ukuran client (sama seperti server) — dicek sebelum upload. */
+export const ATTACH_LIMITS = {
+	image: 10 * 1024 * 1024,
+	video: 100 * 1024 * 1024,
+	file: 25 * 1024 * 1024
+} as const;
+export const MAX_ATTACHMENTS = 5;
+
+export function formatFileSize(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${trim1(bytes / 1024)} KB`;
+	return `${trim1(bytes / (1024 * 1024))} MB`;
+}
+
+function trim1(v: number): string {
+	return v.toFixed(1).replace(/\.0$/, '').replace('.', ',');
+}
+
+/**
+ * URL tampil/unduh lampiran. Tamu: tambah `?device=` — elemen
+ * <img>/<video> tidak bisa mengirim header X-Device-Id.
+ */
+export function attachmentSrc(att: Attachment): string {
+	const base = `${API_BASE}${att.url}`;
+	if (isLoggedIn()) return base;
+	const sep = att.url.includes('?') ? '&' : '?';
+	return `${base}${sep}device=${encodeURIComponent(getDeviceId())}`;
+}
+
+/**
+ * Unggah satu file (multipart). Pakai XHR supaya ada progres upload
+ * (fetch tidak memberi progres kirim). 401 -> refresh sekali lalu ulang.
+ */
+export function uploadAttachment(
+	file: File,
+	onProgress?: (pct: number) => void
+): Promise<Attachment> {
+	const doUpload = (): Promise<Attachment> =>
+		new Promise((resolve, reject) => {
+			const form = new FormData();
+			form.append('file', file);
+			const xhr = new XMLHttpRequest();
+			xhr.open('POST', `${API_BASE}/api/uploads`, true);
+			xhr.withCredentials = true;
+			xhr.setRequestHeader('X-Device-Id', getDeviceId());
+			if (onProgress && xhr.upload) {
+				xhr.upload.onprogress = (e) => {
+					if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+				};
+			}
+			xhr.onload = () => {
+				if (xhr.status >= 200 && xhr.status < 300) {
+					try {
+						resolve(JSON.parse(xhr.responseText) as Attachment);
+					} catch {
+						reject(new ApiError(xhr.status, 'request_failed', `HTTP ${xhr.status}`));
+					}
+					return;
+				}
+				let message = `HTTP ${xhr.status}`;
+				try {
+					const data = JSON.parse(xhr.responseText);
+					if (data?.error?.message) message = data.error.message;
+				} catch {
+					/* abaikan */
+				}
+				reject(new ApiError(xhr.status, 'request_failed', message));
+			};
+			xhr.onerror = () =>
+				reject(new ApiError(0, 'request_failed', 'Gagal mengunggah file.'));
+			xhr.send(form);
+		});
+	return doUpload().catch(async (err) => {
+		if (err instanceof ApiError && err.status === 401 && (await refreshAccessToken())) {
+			return doUpload();
+		}
+		throw err;
+	});
 }
 
 // ---------------------------------------------------------------------------
