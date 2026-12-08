@@ -1049,10 +1049,22 @@ pub async fn usage(
         return Err(AppError::Unauthorized);
     };
     let total = limits::weekly_total(&state.pool, user.id).await?;
+    let limit = lim.weekly_token_limit;
+    // Sisa = limit - terpakai (clamp 0, null bila tanpa limit); persen
+    // dibulatkan ke bawah, 0 bila tanpa limit.
+    let remaining = limit.map(|l| (l - total).max(0));
+    let percent_used = match limit {
+        Some(l) if l > 0 => ((total * 100) / l).clamp(0, 100) as i32,
+        Some(_) => 100,
+        None => 0,
+    };
     Ok(Json(json!({
         "week_start": limits::current_week_start().to_string(),
         "total_tokens_estimated": total,
-        "limit": lim.weekly_token_limit,
+        "limit": limit,
+        "remaining_tokens": remaining,
+        "percent_used": percent_used,
+        "reset_at": limits::next_week_start().to_string(),
         "role": lim.role,
         "note": "Token adalah estimasi, bukan hitungan resmi upstream."
     })))

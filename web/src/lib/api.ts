@@ -49,6 +49,9 @@ export interface Usage {
 	week_start: string;
 	total_tokens_estimated: number;
 	limit: number | null;
+	remaining_tokens: number | null;
+	percent_used: number;
+	reset_at: string;
 	role: string;
 	note: string;
 }

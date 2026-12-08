@@ -26,7 +26,7 @@
 		setFont,
 		type FontChoice
 	} from '$lib/appearance';
-	import { dict, fmtNum, langPref, LANG_OPTIONS, setLangPref, type LangPref } from '$lib/i18n';
+	import { dict, fmtDate, fmtNum, langPref, LANG_OPTIONS, setLangPref, type LangPref } from '$lib/i18n';
 	import { getProfile, saveProfile, type Profile } from '$lib/profile';
 	import { effectiveTheme, setThemePref, themePref, type ThemePref } from '$lib/theme';
 
@@ -488,9 +488,13 @@
 						{/if}
 					</p>
 					{#if usage.limit !== null}
-						<div class="progress"><div style="width: {usagePercent()}%"></div></div>
-						<p class="small muted">{$dict.settings.usedPercent(usagePercent())}</p>
+						<div class="progress"><div style="width: {(usage.percent_used ?? usagePercent())}%"></div></div>
+						<p class="small muted">{$dict.settings.usedPercent(usage.percent_used ?? usagePercent())}</p>
 					{/if}
+					<p class="small muted">
+						{$dict.settings.remaining}: {#if usage.limit !== null}{fmtNum(usage.remaining_tokens ?? 0)} {$dict.settings.usageUnit}{:else}{$dict.settings.unlimitedShort}{/if}
+					</p>
+					{#if usage.reset_at}<p class="small muted">{$dict.settings.resetOn(fmtDate(usage.reset_at))}</p>{/if}
 					{#if usage.role === 'free'}
 						<p>
 							{$dict.settings.needMore}

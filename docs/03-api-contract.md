@@ -295,8 +295,8 @@ disamarkan, bukan 403).
 ### `GET /api/conversations/:id` — satu chat + pesannya
 ### `DELETE /api/conversations/:id` — soft delete (`deleted_at`)
 ### `GET /api/usage` — pemakaian minggu ini:
-`{"week_start":"2026-12-07","total_tokens_estimated":12345,"limit":50000000,"role":"free","note":"Token adalah estimasi, bukan hitungan resmi upstream."}`.
-Admin: `"limit":null`.
+`{"week_start":"2026-12-07","total_tokens_estimated":12345,"limit":50000000,"remaining_tokens":49987655,"percent_used":0,"reset_at":"2026-12-14","role":"free","note":"Token adalah estimasi, bukan hitungan resmi upstream."}`.
+`remaining_tokens` = limit − terpakai (min 0); `percent_used` integer 0–100; `reset_at` = Senin berikutnya 00:00 UTC (tanggal reset kuota). Admin: `"limit":null`, `"remaining_tokens":null`, `"percent_used":0`.
 
 ## 3. Models — `GET /api/models` dan `GET /v1/models`
 Response: `{"data":[{"id":"muse-spark","object":"model","status":"available"}]}`.

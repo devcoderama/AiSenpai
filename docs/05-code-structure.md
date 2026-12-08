@@ -1249,7 +1249,30 @@ Modul 10 Fase 2 (client native).
     lolos; halaman /docs/api diperbarui (§7 baru + contoh Hermes).
     DI-PUSH 8 Des 14:01 (35e40e7); DEPLOY LIVE 14:05; tes live
     Hermes 14:54 gagal 400 karena batas 4.000 karakter free — batas
-    itu lalu dihapus dari /v1 (perubahan ini, belum di-push).
+    itu lalu dihapus dari /v1, DI-PUSH 15:04 (e3bfad0a). Tes Hermes
+    15:07 membuktikan fix batas karakter SUDAH live ('halo' dibalas
+    pakai key free), TAPI pertanyaan repo lokal dijawab halusinasi
+    '/home/hatch' tanpa memanggil tool — repro curl memastikan model
+    menjawab teks biasa, bukan JSON tool call. Perbaikan (lokal,
+    belum di-push): parser terima bentuk OpenAI
+    `{"function":{"name","arguments"}}` di samping bentuk datar
+    (system prompt Hermes mengajarkan bentuk OpenAI, parser lama
+    menolaknya); instruksi tambah aturan anti-tebak (soal mesin lokal
+    WAJIB pakai tool, jangan menebak path/output); +4 unit test baru,
+    `cargo test` 108/108.
+
+31. **Tampilan sisa token + token terpakai (8 Des ~15:10 WIB,
+    permintaan Rams + referensi layar Penggunaan muse.ai).**
+    `GET /api/usage` tambah `remaining_tokens` (limit − terpakai,
+    clamp 0, null bila admin), `percent_used` (0–100), `reset_at`
+    (Senin berikutnya 00:00 UTC); helper `next_week_start()` di
+    `services/limits.rs`. Frontend Pengaturan (seksi Akun): baris
+    'Sisa: X token' + 'Batas mingguan diatur ulang pada <tanggal>'
+    di bawah progress bar; persen pakai `percent_used` backend
+    (fallback hitung lokal bila backend lama); i18n 6 bahasa.
+    `cargo check` 0/0, `cargo test` 108/108, web check 0/0 + build
+    lolos. Belum di-push; verifikasi live (tampilan di /pengaturan)
+    menunggu deploy.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

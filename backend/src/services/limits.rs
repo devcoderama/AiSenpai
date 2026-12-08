@@ -72,6 +72,11 @@ pub fn current_week_start() -> chrono::NaiveDate {
     now.date_naive() - chrono::Days::new(days_since_monday as u64)
 }
 
+/// Awal minggu BERIKUTNYA (Senin 00:00 UTC) — tanggal reset kuota mingguan.
+pub fn next_week_start() -> chrono::NaiveDate {
+    current_week_start() + chrono::Days::new(7)
+}
+
 use chrono::Datelike;
 
 /// Total token (estimasi) yang sudah dipakai user minggu ini.

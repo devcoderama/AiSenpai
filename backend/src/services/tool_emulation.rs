@@ -144,6 +144,9 @@ pub fn render_tool_instruction(tools: &[ToolDef], choice: &ToolChoice) -> String
             t.name
         ));
     }
+    s.push_str(
+        "ATURAN PALING PENTING: bila pertanyaan menyangkut mesin lokal, file, direktori, repositori, atau hasil perintah — kamu TIDAK TAHU jawabannya tanpa tool. Jangan menebak path, isi file, atau output perintah. HARUS memanggil tool yang sesuai dulu, lalu jawab berdasarkan hasil tool itu.\n",
+    );
     s.push_str("Aturan balasan:\n");
     match choice {
         ToolChoice::Required => {
@@ -271,9 +274,17 @@ fn validate_tool_calls_json(json_str: &str, tools: &[ToolDef]) -> Option<Vec<Par
     let mut calls = Vec::with_capacity(arr.len());
     for item in arr {
         let item = item.as_object()?;
-        let name = item.get("name")?.as_str()?;
+        // Dua bentuk diterima. Bentuk 1 = yang diminta instruksi kami:
+        // {"name","arguments"}. Bentuk 2 = gaya OpenAI:
+        // {"function":{"name","arguments"}} — sering dipakai model
+        // karena system prompt agen (Hermes dkk.) mengajarkan format
+        // itu; menolaknya berarti tool call yang sah jatuh ke teks.
+        let (name, args) = if let Some(f) = item.get("function").and_then(|v| v.as_object()) {
+            (f.get("name")?.as_str()?, f.get("arguments")?)
+        } else {
+            (item.get("name")?.as_str()?, item.get("arguments")?)
+        };
         let def = tools.iter().find(|t| t.name == name)?;
-        let args = item.get("arguments")?;
         let args_obj: Value = match args {
             Value::Object(_) => args.clone(),
             Value::String(s) => serde_json::from_str::<Value>(s)
@@ -561,6 +572,14 @@ mod tests {
         assert!(s.contains("WAJIB memanggil tool \"calc\""));
     }
 
+    #[test]
+    fn instruction_forbids_guessing_local_answers() {
+        let s = render_tool_instruction(&[weather_tool()], &ToolChoice::Auto);
+        assert!(s.contains("TIDAK TAHU"));
+        assert!(s.contains("Jangan menebak"));
+        assert!(s.contains("HARUS memanggil tool"));
+    }
+
     // --- parse tool_choice ---
 
     #[test]
@@ -683,6 +702,27 @@ mod tests {
     fn parse_arguments_must_be_object() {
         let text = r#"{"tool_calls":[{"name":"calc","arguments":"2+2"}]}"#;
         assert!(parse_tool_calls(text, &[calc_tool()]).is_none());
+    }
+
+    #[test]
+    fn parse_accepts_openai_nested_shape() {
+        let text = r#"{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Jakarta\"}"}}]}"#;
+        let out = parse_tool_calls(text, &[weather_tool()]).unwrap();
+        assert_eq!(out.calls[0].name, "get_weather");
+        assert_eq!(out.calls[0].arguments["city"], "Jakarta");
+    }
+
+    #[test]
+    fn parse_accepts_nested_shape_with_object_arguments() {
+        let text = r#"{"tool_calls":[{"function":{"name":"calc","arguments":{"expr":"2+2"}}}]}"#;
+        let out = parse_tool_calls(text, &[calc_tool()]).unwrap();
+        assert_eq!(out.calls[0].arguments["expr"], "2+2");
+    }
+
+    #[test]
+    fn parse_unknown_tool_in_nested_shape_is_plain_text() {
+        let text = r#"{"tool_calls":[{"function":{"name":"delete_all","arguments":{}}}]}"#;
+        assert!(parse_tool_calls(text, &[weather_tool()]).is_none());
     }
 
     // --- pemetaan respons ---
