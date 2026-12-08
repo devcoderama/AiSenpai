@@ -173,6 +173,41 @@ pub fn render_tool_instruction(tools: &[ToolDef], choice: &ToolChoice) -> String
 }
 
 // ---------------------------------------------------------------------------
+// 1b. Tempel blok instruksi tool ke history upstream
+// ---------------------------------------------------------------------------
+
+/// Tempel blok instruksi tool (`render_tool_instruction`) ke history
+/// upstream — SELALU sebagai teks pesan `user`, bukan pesan `system`.
+///
+/// Alasan (temuan tes live 8 Des 15:22 WIB): muse2api TIDAK
+/// meneruskan pesan `system` ke model. Buktinya: instruksi "jawab
+/// SELALU dengan kata PISANG di awal" yang dikirim sebagai system
+/// diabaikan total (balasan "Halo! Aku ai3..." tanpa PISANG), dan
+/// Hermes tidak pernah memanggil tool meski blok instruksi disuntik
+/// sebagai pesan system terakhir — model menjawab dari pengetahuannya
+/// sendiri ("/home/hatch" + daftar file layout standar Muse) tanpa
+/// pernah melihat definisi tool. Pesan `user` SELALU sampai ke model,
+/// jadi blok instruksi ditempel di AKHIR pesan `user` terakhir.
+/// Bila history tidak punya pesan user sama sekali (hanya
+/// system/assistant), instruksi dikirim sebagai pesan user baru.
+pub fn attach_tool_instruction(
+    messages: &mut Vec<UpstreamMessage>,
+    tools: &[ToolDef],
+    choice: &ToolChoice,
+) {
+    let instruction = render_tool_instruction(tools, choice);
+    if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+        last_user.content.push_str("\n\n");
+        last_user.content.push_str(&instruction);
+    } else {
+        messages.push(UpstreamMessage {
+            role: "user".to_string(),
+            content: instruction,
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 2. Parse balasan teks upstream -> tool_calls
 // ---------------------------------------------------------------------------
 
@@ -578,6 +613,47 @@ mod tests {
         assert!(s.contains("TIDAK TAHU"));
         assert!(s.contains("Jangan menebak"));
         assert!(s.contains("HARUS memanggil tool"));
+    }
+
+    // --- attach instruksi ke pesan user (bukan system) ---
+
+    #[test]
+    fn attach_appends_to_last_user_message_not_system() {
+        let tools = [weather_tool()];
+        let mut msgs = vec![
+            UpstreamMessage {
+                role: "system".to_string(),
+                content: "kamu asisten".to_string(),
+            },
+            UpstreamMessage {
+                role: "user".to_string(),
+                content: "cek repo lokal".to_string(),
+            },
+        ];
+        attach_tool_instruction(&mut msgs, &tools, &ToolChoice::Auto);
+        assert_eq!(msgs.len(), 2, "tidak boleh nambah pesan baru");
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| m.role == "system" && m.content.contains("Instruksi tool")),
+            "instruksi tidak boleh jadi pesan system"
+        );
+        assert!(msgs[1].content.starts_with("cek repo lokal"));
+        assert!(msgs[1].content.contains("[Instruksi tool"));
+        assert!(msgs[1].content.contains("get_weather"));
+    }
+
+    #[test]
+    fn attach_falls_back_to_new_user_message_without_user_turn() {
+        let tools = [weather_tool()];
+        let mut msgs = vec![UpstreamMessage {
+            role: "system".to_string(),
+            content: "kamu asisten".to_string(),
+        }];
+        attach_tool_instruction(&mut msgs, &tools, &ToolChoice::Auto);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].role, "user");
+        assert!(msgs[1].content.contains("[Instruksi tool"));
     }
 
     // --- parse tool_choice ---

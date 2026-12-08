@@ -369,7 +369,14 @@ function:{name,arguments}}]`, arguments string JSON) dan
 lalu mengirim hasilnya sebagai pesan `{"role":"tool",
 "tool_call_id":"call_...","content":"..."}` di request berikut.
 Estimasi token prompt ikut menghitung blok instruksi tool yang
-disuntik. Tanpa `tools` (atau `tool_choice: "none"`) perilaku sama
+disuntik. Blok instruksi ditempel ke pesan `user` terakhir, bukan
+dikirim sebagai pesan `system` — muse2api tidak meneruskan pesan
+`system` ke model (terbukti tes live 8 Des 15:22 WIB: instruksi
+"PISANG" di system diabaikan total, model menjawab dari
+pengetahuannya sendiri). Pesan `system` dari client juga tidak
+sampai ke model — jadi system prompt agen (mis. Hermes) tidak
+dibaca; yang dibaca model adalah pesan `user` + blok instruksi
+tool. Tanpa `tools` (atau `tool_choice: "none"`) perilaku sama
 seperti chat biasa — tidak ada yang berubah.
 
 ### `GET /v1/models`

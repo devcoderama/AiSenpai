@@ -214,6 +214,11 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 		model membalas JSON <code>tool_calls</code>, backend mengembalikannya dalam format OpenAI.
 		Eksekusi tool tetap di agen lo (Hermes/Cline/OpenCode), <b>bukan</b> di server AiSenpai.
 	</p>
+	<p>
+		Catatan penting: pesan <code>system</code> <b>tidak diteruskan</b> upstream ke model (terbukti
+		tes live) — jadi system prompt agen lo tidak dibaca model. Yang dibaca model adalah pesan
+		<code>user</code> + blok instruksi tool yang ditempel backend ke pesan user terakhir.
+	</p>
 	<p>Contoh gaya Hermes — agen minta baca file, model memanggil tool:</p>
 	<pre><code>{`curl https://router.app-premium.my.id/v1/chat/completions \\
   -H "Authorization: Bearer sk-aisenpai-ISI_KEY_ANDA" \\

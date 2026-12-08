@@ -414,15 +414,15 @@ pub async fn chat_completions(
     // 4. Estimasi token prompt + cek kuota mingguan pemilik key.
     //    History diterjemahkan ke teks upstream (pesan tool /
     //    assistant tool_calls jadi baris deskriptor), lalu blok
-    //    instruksi tool disuntik sebagai pesan system TERAKHIR —
-    //    estimasi ikut menghitung blok itu.
+    //    instruksi tool DITEMPEL ke pesan user terakhir (bukan
+    //    dikirim sebagai pesan system — muse2api tidak meneruskan
+    //    pesan system ke model, terbukti tes live 8 Des 15:22 WIB:
+    //    instruksi "PISANG" di system diabaikan total). Estimasi
+    //    ikut menghitung blok itu.
     let mut upstream_messages: Vec<upstream::UpstreamMessage> =
         tool_emulation::translate_history(&to_incoming(&req.messages));
     if tools_active {
-        upstream_messages.push(upstream::UpstreamMessage {
-            role: "system".to_string(),
-            content: tool_emulation::render_tool_instruction(&tool_defs, &tool_choice),
-        });
+        tool_emulation::attach_tool_instruction(&mut upstream_messages, &tool_defs, &tool_choice);
     }
     let prompt_estimate: i64 = upstream_messages
         .iter()

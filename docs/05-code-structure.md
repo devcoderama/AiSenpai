@@ -1226,8 +1226,12 @@ Modul 10 Fase 2 (client native).
     `backend/src/services/tool_emulation.rs` (fungsi murni + 21 unit
     test) — `parse_tool_choice` ("auto"|"none"|"required"|fungsi
     spesifik), `validate_tools` (maks 32, nama unik, parameters objek),
-    `render_tool_instruction` (blok instruksi disuntik sebagai pesan
-    system TERAKHIR; "required"/fungsi spesifik = WAJIB panggil),
+    `render_tool_instruction` (blok instruksi ditempel ke pesan user
+    TERAKHIR via `attach_tool_instruction` — pesan `system` TIDAK
+    diteruskan muse2api ke model, terbukti tes live 8 Des 15:22 WIB:
+    instruksi "PISANG" di system diabaikan total, model menjawab
+    "/home/hatch" dari pengetahuannya sendiri; "required"/fungsi
+    spesifik = WAJIB panggil),
     `parse_tool_calls` (kandidat: seluruh teks -> blok ```json ->
     substring '{'...'}'; validasi nama terdaftar + arguments objek +
     field `required`; gagal -> teks biasa, request tidak digagalkan),
