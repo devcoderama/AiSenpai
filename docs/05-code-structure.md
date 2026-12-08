@@ -1180,9 +1180,15 @@ Modul 10 Fase 2 (client native).
     chat/tanya-jawab saja, BUKAN agen coding (upstream UI web
     muse.ai tidak punya jalur function call). `cargo check` 0/0,
     `cargo test` 83/83; web `npm run check` 0/0 + build lolos.
-    BELUM di-push/di-deploy — butuh installer VPS (vhost router
-    + sertifikat; DNS `router.app-premium.my.id` harus mengarah
-    ke VPS dulu, certbot gagal bila belum). **KOREKSI pemisahan
+    DI-PUSH 8 Des ~12:39 WIB (commit `694b4d23`, 10 file);
+    web `dpl_5CzP9Mk2...` READY. DEPLOY LIVE 8 Des ~12:50 WIB
+    (installer rerun — run pertama kena inode trap; rerun pakai
+    script baru): vhost API v2 + HTTPS v2, vhost router +
+    sertifikat Let's Encrypt (s.d. 2027-03-08) + vhost HTTPS
+    router, PID 2309775; tes live: router /v1/models 200,
+    aisenpai2api /v1/models 403 `api_key_host_moved`, /healthz
+    200, apex 200, router /api/chat 404, /docs/api 200 —
+    pemisahan host TERVERIFIKASI live. **KOREKSI pemisahan
     8 Des ~12:40 WIB (perintah Rams: "url aisenpai2api... gak bisa
     pake api key, itu cuma url backend web dan aplikasi android"):
     host API utama MENOLAK /v1 (installer §9, marker vhost naik
@@ -1194,6 +1200,14 @@ Modul 10 Fase 2 (client native).
     Backend TIDAK berubah — pemisahan murni di nginx. Klien yang
     sudah pakai /v1 di host lama (mis. Hermes) WAJIB pindah ke
     router.app-premium.my.id — pesan 403-nya bilang begitu.**
+    (Lanjutan 8 Des ~12:51–12:55 WIB: tombol "Salin" di tiap blok
+    kode halaman docs — dibuat lewat `onMount`, `navigator.clipboard`
+    + fallback `execCommand`, label "Disalin ✓" 1,5 dtk, selektor
+    `:global` supaya svelte-check tetap 0 warning; perintah Rams
+    "jangan sebut admin di docs" — frasa "admin tanpa limit" di §7
+    dihapus. Web check 0/0 + build, Playwright docs 29/29
+    termasuk klik tombol salin curl + isi clipboard terverifikasi.
+    BELUM di-push.)
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

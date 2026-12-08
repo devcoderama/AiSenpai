@@ -3,6 +3,48 @@
 	// Ditulis Bahasa Indonesia (pengguna utama Rams + pengguna AiSenpai);
 	// contoh kode berbahasa Inggris mengikuti konvensi OpenAI.
 	// TIDAK pakai $dict: halaman teknis, bukan UI aplikasi.
+	import { onMount } from 'svelte';
+
+	onMount(() => {
+		// Tombol "Salin" di tiap blok kode (8 Des 2026, permintaan Rams):
+		// dibuat lewat JS supaya satu pola berlaku untuk semua <pre>.
+		const blocks = document.querySelectorAll('.docs pre');
+		blocks.forEach((pre) => {
+			const wrap = document.createElement('div');
+			wrap.className = 'copy-wrap';
+			pre.parentNode?.insertBefore(wrap, pre);
+			wrap.appendChild(pre);
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'copy-btn';
+			btn.textContent = 'Salin';
+			btn.addEventListener('click', async () => {
+				const text = (pre as HTMLElement).innerText;
+				let ok = false;
+				try {
+					await navigator.clipboard.writeText(text);
+					ok = true;
+				} catch {
+					// Fallback browser lama / tanpa izin clipboard.
+					const ta = document.createElement('textarea');
+					ta.value = text;
+					ta.style.position = 'fixed';
+					ta.style.opacity = '0';
+					document.body.appendChild(ta);
+					ta.select();
+					try {
+						ok = document.execCommand('copy');
+					} catch {
+						ok = false;
+					}
+					ta.remove();
+				}
+				btn.textContent = ok ? 'Disalin ✓' : 'Gagal menyalin';
+				setTimeout(() => (btn.textContent = 'Salin'), 1500);
+			});
+			wrap.appendChild(btn);
+		});
+	});
 </script>
 
 <svelte:head>
@@ -174,7 +216,7 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 		<li><b>Token adalah estimasi AiSenpai</b> (1 token per karakter CJK, 1 token per 4 karakter
 			lain), bukan hitungan resmi upstream — upstream selalu mengembalikan <code>usage: 0</code>.</li>
 		<li><b>Limit mengikuti paket pemilik key</b> (mingguan, reset Senin 00:00 UTC): free 50 juta
-			token, VIP 500 juta token, admin tanpa limit. Pesan free maks 4.000 karakter.</li>
+			token, VIP 500 juta token. Pesan free maks 4.000 karakter.</li>
 		<li><b>Pakai streaming</b> untuk jawaban panjang — jawaban dikirim bertahap via SSE.</li>
 	</ul>
 
@@ -256,5 +298,27 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 		border-radius: 10px;
 		padding: 0.9rem 1rem;
 		margin: 1rem 0;
+	}
+	/* Tombol "Salin" dibuat lewat JS (onMount) — selektornya :global
+	   supaya svelte-check tidak menandainya unused. */
+	:global(.copy-wrap) {
+		position: relative;
+	}
+	:global(.copy-btn) {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		padding: 0.3rem 0.7rem;
+		font-size: 0.8rem;
+		border-radius: 8px;
+		border: 1px solid var(--glass-border);
+		background: var(--glass-bg);
+		-webkit-backdrop-filter: var(--glass-blur);
+		backdrop-filter: var(--glass-blur);
+		color: inherit;
+		cursor: pointer;
+	}
+	:global(.copy-btn:hover) {
+		background: var(--sidebar-hover);
 	}
 </style>
