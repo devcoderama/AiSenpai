@@ -75,7 +75,9 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
    `install-vps.sh` soal Cloudflare Flexible).
 8b. Vhost nginx `router.app-premium.my.id` + sertifikat Let's Encrypt —
    host KHUSUS API key OpenAI-compatible (`/v1/*`) untuk agent/router
-   (9Router, OpenCode, Hermes); backend yang sama, host API lama tetap jalan.
+   (9Router, OpenCode, Hermes); backend yang sama. PEMISAHAN (8 Des 2026):
+   vhost router HANYA melayani `/v1` + `/healthz`; vhost API utama
+   (marker v2) menolak `/v1` dengan 403 `api_key_host_moved`.
 9. Cek `/healthz` dan laporkan status.
 
 Lampiran chat (foto/video/file) disimpan di disk VPS

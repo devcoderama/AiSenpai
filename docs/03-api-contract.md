@@ -318,8 +318,10 @@ ditampilkan dengan status itu (client tidak boleh mengirimnya).
 > ✅ TERIMPLEMENTASI (Modul 5, 8 Des 01:23 WIB, dites live lawan upstream dummy).
 > **Host khusus agent (8 Des 2026): `https://router.app-premium.my.id/v1`** — vhost
 > nginx + sertifikat Let's Encrypt dibuat installer (§9b); backend yang sama
-> dengan API utama. Host lama `https://aisenpai2api.app-premium.my.id/v1` tetap
-> jalan. Halaman docs publik: `https://app-premium.my.id/docs/api`.
+> dengan API utama. **PEMISAHAN (8 Des 2026, perintah Rams): host API utama
+> `aisenpai2api.app-premium.my.id` TIDAK melayani `/v1` (nginx 403
+> `api_key_host_moved` + arah ke router); host router HANYA melayani `/v1` +
+> `/healthz`.** Halaman docs publik: `https://app-premium.my.id/docs/api`.
 > **Batasan: TANPA tool/function calling** — request berisi `tools` diterima
 > tapi tools diabaikan, model hanya membalas teks (OpenCode = chat saja,
 > bukan agen coding).

@@ -35,8 +35,9 @@
 	</table>
 
 	<p class="muted small">
-		Host lama <code>https://aisenpai2api.app-premium.my.id/v1</code> tetap jalan (backend yang sama)
-		— pakai <code>router.app-premium.my.id</code> untuk semua integrasi baru.
+		Host lama <code>https://aisenpai2api.app-premium.my.id/v1</code> <b>tidak melayani API key</b> —
+		host itu khusus backend web + aplikasi Android (auth JWT/cookie). Request <code>/v1</code> ke sana
+		ditolak 403 dengan arahan ke host router ini.
 	</p>
 
 	<h2>1. Buat API key</h2>

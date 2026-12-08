@@ -36,7 +36,10 @@ ENV_FILE="$ENV_DIR/backend.env"
 DOMAIN_API="${DOMAIN_API:-aisenpai2api.app-premium.my.id}"
 # Host KHUSUS API key (OpenAI-compatible /v1) untuk agent/router —
 # 8 Des 2026: router.app-premium.my.id, backend yang sama dengan API
-# utama (proxy ke 127.0.0.1:$API_PORT juga). Host lama tetap jalan.
+# utama (proxy ke 127.0.0.1:$API_PORT juga). PEMISAHAN (8 Des 2026,
+# perintah Rams): host API utama (aisenpai2api...) TIDAK melayani /v1
+# (nginx 403 + arah ke router); host router HANYA melayani /v1 +
+# /healthz. Host lama BUKAN lagi jalan untuk API key.
 DOMAIN_ROUTER="${DOMAIN_ROUTER:-router.app-premium.my.id}"
 APP_BASE_URL="https://app-premium.my.id"
 
@@ -295,17 +298,25 @@ chown -R aisenpai:aisenpai "$APP_DIR/backups"
 # --- 9. Vhost nginx + HTTPS (hanya menambah — tidak mengubah situs lain) --
 if [ -n "$DOMAIN_API" ]; then
   if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ]; then
-    if grep -qs "aisenpai-vhost-v1" /etc/nginx/sites-available/aisenpai-api 2>/dev/null; then
-      say "Vhost $DOMAIN_API (v1) sudah ada — dilewati."
+    if grep -qs "aisenpai-vhost-v2" /etc/nginx/sites-available/aisenpai-api 2>/dev/null; then
+      say "Vhost $DOMAIN_API (v2) sudah ada — dilewati."
     else
       mkdir -p /var/www/html
       cat > /etc/nginx/sites-available/aisenpai-api <<EOF
-# aisenpai-vhost-v1
+# aisenpai-vhost-v2
 server {
     listen 80;
     server_name $DOMAIN_API;
     location /.well-known/acme-challenge/ {
         root /var/www/html;
+    }
+    # API key (/v1) TIDAK dilayani di host ini — host ini khusus
+    # backend web + aplikasi Android (auth JWT/cookie, /api/*).
+    # Client API key harus ke https://router.app-premium.my.id/v1
+    # (8 Des 2026, perintah Rams).
+    location /v1/ {
+        default_type application/json;
+        return 403 '{"error":{"code":"api_key_host_moved","message":"API key hanya dilayani di https://router.app-premium.my.id/v1"}}';
     }
     location / {
         proxy_pass http://127.0.0.1:$API_PORT;
@@ -323,7 +334,7 @@ server {
 EOF
       ln -sf /etc/nginx/sites-available/aisenpai-api /etc/nginx/sites-enabled/aisenpai-api
       nginx -t && systemctl reload nginx
-      say "Vhost nginx (v1) untuk $DOMAIN_API ditulis & nginx dimuat ulang."
+      say "Vhost nginx (v2) untuk $DOMAIN_API ditulis & nginx dimuat ulang."
     fi
     # Sertifikat HTTPS (Let's Encrypt) via webroot — certbot TIDAK
     # mengutak-atik blok nginx; blok 443 ditulis installer sendiri.
@@ -344,16 +355,24 @@ EOF
       fi
     fi
     if [ -d "/etc/letsencrypt/live/$DOMAIN_API" ]; then
-      if grep -qs "aisenpai-vhost-v1" /etc/nginx/sites-available/aisenpai-api-ssl 2>/dev/null; then
-        say "Vhost HTTPS $DOMAIN_API (v1) sudah ada — dilewati."
+      if grep -qs "aisenpai-vhost-v2" /etc/nginx/sites-available/aisenpai-api-ssl 2>/dev/null; then
+        say "Vhost HTTPS $DOMAIN_API (v2) sudah ada — dilewati."
       else
         cat > /etc/nginx/sites-available/aisenpai-api-ssl <<EOF
-# aisenpai-vhost-v1
+# aisenpai-vhost-v2
 server {
     listen 443 ssl;
     server_name $DOMAIN_API;
     ssl_certificate /etc/letsencrypt/live/$DOMAIN_API/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$DOMAIN_API/privkey.pem;
+    # API key (/v1) TIDAK dilayani di host ini — host ini khusus
+    # backend web + aplikasi Android (auth JWT/cookie, /api/*).
+    # Client API key harus ke https://router.app-premium.my.id/v1
+    # (8 Des 2026, perintah Rams).
+    location /v1/ {
+        default_type application/json;
+        return 403 '{"error":{"code":"api_key_host_moved","message":"API key hanya dilayani di https://router.app-premium.my.id/v1"}}';
+    }
     location / {
         proxy_pass http://127.0.0.1:$API_PORT;
         proxy_http_version 1.1;
@@ -369,7 +388,7 @@ server {
 EOF
         ln -sf /etc/nginx/sites-available/aisenpai-api-ssl /etc/nginx/sites-enabled/aisenpai-api-ssl
         nginx -t && systemctl reload nginx
-        say "Vhost HTTPS (v1) untuk $DOMAIN_API ditulis & nginx dimuat ulang."
+        say "Vhost HTTPS (v2) untuk $DOMAIN_API ditulis & nginx dimuat ulang."
       fi
       mkdir -p /etc/letsencrypt/renewal-hooks/deploy
       printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
@@ -381,11 +400,12 @@ EOF
 fi
 
 # --- 9b. Vhost nginx + HTTPS untuk host router API key (/v1) --------------
-# Pola sama persis dengan §9 (vhost API utama), hanya beda domain +
+# Pola sama seperti §9 (vhost API utama), hanya beda domain +
 # nama file/marker. Backend-nya SAMA (proxy ke 127.0.0.1:$API_PORT) —
 # yang pisah hanya URL-nya, supaya agent/router (9Router, OpenCode,
-# Hermes) mengarah ke router.app-premium.my.id/v1. Host API lama
-# tetap jalan; tidak ada yang dimatikan di sini.
+# Hermes) mengarah ke router.app-premium.my.id/v1. PEMISAHAN
+# (8 Des 2026): vhost ini HANYA melayani /v1 + /healthz, dan vhost
+# API utama (§9, marker v2) menolak /v1 dengan 403 + pesan arah.
 if [ -n "$DOMAIN_ROUTER" ] && [ "$DOMAIN_ROUTER" != "$DOMAIN_API" ]; then
   if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ]; then
     if grep -qs "aisenpai-router-v1" /etc/nginx/sites-available/aisenpai-router 2>/dev/null; then
@@ -400,7 +420,9 @@ server {
     location /.well-known/acme-challenge/ {
         root /var/www/html;
     }
-    location / {
+    # Host router HANYA melayani API key (/v1) + healthz —
+    # /api/* web/Android TIDAK ada di sini (8 Des 2026).
+    location /v1/ {
         proxy_pass http://127.0.0.1:$API_PORT;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -411,6 +433,17 @@ server {
         proxy_set_header Connection "upgrade";
         # SSE streaming chat bisa lama.
         proxy_read_timeout 300s;
+    }
+    location = /healthz {
+        proxy_pass http://127.0.0.1:$API_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location / {
+        return 404;
     }
 }
 EOF
@@ -442,7 +475,9 @@ server {
     server_name $DOMAIN_ROUTER;
     ssl_certificate /etc/letsencrypt/live/$DOMAIN_ROUTER/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$DOMAIN_ROUTER/privkey.pem;
-    location / {
+    # Host router HANYA melayani API key (/v1) + healthz —
+    # /api/* web/Android TIDAK ada di sini (8 Des 2026).
+    location /v1/ {
         proxy_pass http://127.0.0.1:$API_PORT;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -451,7 +486,19 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
+        # SSE streaming chat bisa lama.
         proxy_read_timeout 300s;
+    }
+    location = /healthz {
+        proxy_pass http://127.0.0.1:$API_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location / {
+        return 404;
     }
 }
 EOF

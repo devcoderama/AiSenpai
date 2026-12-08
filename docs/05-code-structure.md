@@ -1182,7 +1182,18 @@ Modul 10 Fase 2 (client native).
     `cargo test` 83/83; web `npm run check` 0/0 + build lolos.
     BELUM di-push/di-deploy — butuh installer VPS (vhost router
     + sertifikat; DNS `router.app-premium.my.id` harus mengarah
-    ke VPS dulu, certbot gagal bila belum).
+    ke VPS dulu, certbot gagal bila belum). **KOREKSI pemisahan
+    8 Des ~12:40 WIB (perintah Rams: "url aisenpai2api... gak bisa
+    pake api key, itu cuma url backend web dan aplikasi android"):
+    host API utama MENOLAK /v1 (installer §9, marker vhost naik
+    v1→v2 biar tulis ulang: `location /v1/` → 403 JSON
+    `api_key_host_moved` + arah ke router, HTTP + HTTPS); vhost
+    router (§9b) HANYA mem-proxy `/v1/` + `/healthz`, sisanya
+    404. Jadi: `aisenpai2api...` = web + Android saja
+    (JWT/cookie, /api/*); `router...` = API key saja (/v1).
+    Backend TIDAK berubah — pemisahan murni di nginx. Klien yang
+    sudah pakai /v1 di host lama (mis. Hermes) WAJIB pindah ke
+    router.app-premium.my.id — pesan 403-nya bilang begitu.**
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
