@@ -248,12 +248,18 @@ CREATE TRIGGER trg_plans_updated_at
 -- HARGA VIP (diputuskan Rams 8 Des 00:34 WIB): Rp50.000 diskon 50% -> bayar Rp25.000 / 30 hari.
 -- Free: 4.000 karakter per pesan, max 50 pesan per conversation (angka "normal").
 -- VIP: tanpa batas panjang chat di sisi kita (NULL) — batasnya hanya dari upstream muse2api.
-INSERT INTO plans (slug, display_name, description, features, weekly_token_limit, price_idr, original_price_idr, discount_percent, duration_days, max_message_chars, max_messages_per_conversation, is_highlighted, sort_order)
+-- PENTING: INSERT ini SENGAJA hanya pakai kolom pra-0007. Installer
+-- menjalankan schema.sql DULU baru migrasi 0001-0007, jadi di DB yang
+-- sudah ada kolom description/features/is_highlighted/sort_order BELUM
+-- ada saat file ini jalan (installer mati di sini, 8 Des 17:29 WIB:
+-- "column description of relation plans does not exist"). Kolom +
+-- isi tampilan VIP diisi migrasi 0007 (UPDATE berjaga description IS
+-- NULL, tidak menimpa edit admin). Di DB baru pun aman: CREATE TABLE
+-- di atas sudah membawa kolom-kolom itu, migrasi 0007 tinggal no-op.
+INSERT INTO plans (slug, display_name, weekly_token_limit, price_idr, original_price_idr, discount_percent, duration_days, max_message_chars, max_messages_per_conversation)
 VALUES
-  ('free', 'Free', NULL, '{}', 50000000, 0, 0, 0, 30, 4000, 50, FALSE, 0),
-  ('vip',  'VIP', 'Langganan VIP: 500 juta token per minggu, tanpa batas panjang chat, berlaku 30 hari.',
-   ARRAY['500 juta token per minggu', 'Tanpa batas 4.000 karakter per pesan', 'Tanpa batas 50 pesan per conversation'],
-   500000000, 25000, 50000, 50, 30, NULL, NULL, TRUE, 1)
+  ('free', 'Free', 50000000, 0, 0, 0, 30, 4000, 50),
+  ('vip',  'VIP', 500000000, 25000, 50000, 50, 30, NULL, NULL)
 ON CONFLICT (slug) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
