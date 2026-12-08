@@ -7,6 +7,7 @@
 	import '$lib/i18n';
 	import LoginModal from '$lib/LoginModal.svelte';
 	import '$lib/theme';
+	import '$lib/appearance';
 
 	let { children }: { children: Snippet } = $props();
 </script>
