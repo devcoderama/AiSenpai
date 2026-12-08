@@ -927,6 +927,17 @@ Modul 10 Fase 2 (client native).
     disk VPS (~33G kosong); `POST /v1/chat/completions` tetap
     text-only (tanpa lampiran untuk client API); bukti visual di
     HP nyata + deploy (push lalu installer VPS).
+25. ⚠️ Insiden deploy lampiran — `Cargo.lock` ketinggalan
+    (8 Des ~09:58 WIB): push `1e38f784` mengubah `Cargo.toml`
+    (`axum` + `multipart` → `multer`) TANPA `Cargo.lock` yang
+    sudah diregenerasi — lockfile remote basi (terakhir dari
+    `2311dcba`), installer build `--locked` mati "cannot update
+    the lock file" sebelum migrasi/restart; produksi tetap di
+    binary lama (PID 2300733, `44be3c86`). Perbaikan: push
+    `Cargo.lock` lokal (sudah sinkron — `cargo check --locked`
+    lolos, `multer` ada) sebagai commit lanjutan. Pelajaran:
+    perubahan `Cargo.toml` wajib ikut `Cargo.lock` dalam push
+    yang sama (lihat `~/AGENTS.md`).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
