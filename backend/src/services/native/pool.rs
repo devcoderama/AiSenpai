@@ -1,10 +1,24 @@
 // Alokasi tetap + konkurensi client native (Modul 10 Fase 2, §5/§9 desain).
 //
-// Aturan yang dijaga (keputusan Rams, 8 Des 05:42 WIB):
+// Aturan yang dijaga (keputusan Rams, 8 Des 05:42 WIB — DIUBAH 8 Des
+// 2026, ADR-017, lihat docs/04-decisions.md):
 // - VIP = 5 cookie YANG SAMA selamanya; free = 1; admin = semua cookie
 //   tanpa assignment. Set TIDAK PERNAH berubah kecuali admin mengubah
-//   manual atau top-up MENAMBAH slot kosong (§5.1).
+//   manual atau top-up MENAMBAH slot kosong (§5.1) — KECUALI aturan
+//   nol-pemakai di `pick_pin_for_new_conversation`: conversation baru
+//   user login free/VIP DAHULUKAN cookie sehat non-tamu yang BELUM
+//   punya assignment DAN nol pinned conversation (sesi tidak campur
+//   aduk: satu cookie = satu pemakai dulu). Bila user masih punya slot
+//   kosong, cookie itu ditambahkan ke set-nya (slot terendah miliknya
+//   yang kosong); bila slot penuh, cukup pin saja tanpa assignment.
 // - Pin per-conversation; fallback BERURUTAN di dalam set (slot 1→5).
+// - "Token habis" = cookie GAGAL/MATI saat dipakai (kuota habis / sesi
+//   mati di browser) — itulah yang memicu fallback. BUKAN dari probe
+//   token RSC (`token_percent_used`/`token_status`): probe hanya
+//   tampilan admin, rapuh, dan TIDAK PERNAH dipakai alokasi/fallback.
+// - Bila set user login free/VIP sudah habis dicoba (fallback dalam
+//   set mengembalikan None), cadangan terakhir = cookie `is_guest`
+//   yang sehat dan least-loaded yang belum dicoba.
 // - Tamu: pool unassigned sehat, lalu cookie khusus tamu (is_guest).
 // - Satu cookie = max 1 request bersamaan (mutex per cookie, antre max
 //   60 dtk); semaphore global = NATIVE_CONCURRENCY (default 4).
@@ -141,10 +155,16 @@ pub fn effective_set(assignments: &[AssignmentWithCookie], role: &str) -> Vec<As
     }
 }
 
-/// Pilih pin untuk conversation BARU (§5.2). Tidak menulis pin — pemanggil
-/// menyimpannya lewat `cookies::set_conversation_pin`.
-/// - user: cookie aktif least-loaded di antara set efektifnya (beban =
-///   jumlah conversation yang pin ke cookie itu).
+/// Pilih pin untuk conversation BARU (§5.2 + ADR-017). Tidak menulis pin
+/// — pemanggil menyimpannya lewat `cookies::set_conversation_pin`.
+/// - user login free/VIP: DAHULUKAN cookie sehat non-tamu yang BELUM
+///   punya assignment DAN nol pinned conversation (sesi tidak campur
+///   aduk). Bila ada: pakai cookie itu; bila user masih punya slot
+///   assignment kosong (existing.len() < target), tambahkan assignment
+///   untuk cookie itu di slot terendah MILIK user ini yang kosong
+///   (tidak pernah merebut slot orang lain); bila slot penuh, cukup pin
+///   saja tanpa assignment. Bila tidak ada cookie nol-pemakai: logika
+///   set tetap lama (cookie aktif least-loaded di antara set efektif).
 /// - admin: cookie aktif least-loaded di antara SELURUH pool sehat
 ///   (termasuk cookie tamu).
 /// - tamu (user_id None): cookie aktif least-loaded dari pool UNASSIGNED;
@@ -160,6 +180,26 @@ pub async fn pick_pin_for_new_conversation(
             if role == "admin" {
                 let top = cookies::least_loaded_healthy(pool, &[], true, 1).await?;
                 return Ok(top.into_iter().next().map(|c| c.id));
+            }
+            // ADR-017 (D): cookie nol-pemakai dulu — sebelum set tetap.
+            let unassigned = cookies::list_unassigned_healthy(pool).await?;
+            for candidate in unassigned {
+                if cookies::count_pinned_conversations(pool, candidate.id).await? != 0 {
+                    continue;
+                }
+                let target = target_set_size(role);
+                let existing = cookies::list_user_assignments(pool, uid).await?;
+                if (existing.len() as i32) < target {
+                    let used_slots: Vec<i32> =
+                        existing.iter().map(|a| a.slot).collect();
+                    if let Some(slot) = (1..=VIP_SET_SIZE).find(|s| !used_slots.contains(s)) {
+                        // Gagal tambah (balapan dengan request lain)
+                        // tidak menggagalkan pin — pin tetap dipakai.
+                        let _ = cookies::add_assignment(pool, uid, candidate.id, slot, None)
+                            .await;
+                    }
+                }
+                return Ok(Some(candidate.id));
             }
             let assignments = ensure_assignments(pool, uid, role).await?;
             let set = effective_set(&assignments, role);
@@ -188,12 +228,25 @@ pub async fn pick_pin_for_new_conversation(
     }
 }
 
-/// Slot berikutnya untuk fallback berurutan DALAM set (§5.2, jawaban Q1).
+/// Slot berikutnya untuk fallback berurutan DALAM set (§5.2, jawaban Q1)
+/// + cadangan tamu (ADR-017).
 /// `tried` = cookie yang sudah dicoba (dan gagal) pada request ini.
-/// - user: slot aktif terkecil yang LEBIH BESAR dari slot pin saat ini.
+/// - user login free/VIP: slot aktif terkecil yang LEBIH BESAR dari slot
+///   pin saat ini. Bila pin saat ini DI LUAR set (cookie nol-pemakai
+///   tanpa assignment dari ADR-017, atau cookie tamu dari fallback
+///   sebelumnya): coba slot aktif set yang belum dicoba (terkecil).
+///   Bila set sudah habis dicoba (next == None): cadangan terakhir =
+///   cookie `is_guest` sehat least-loaded yang belum dicoba.
 /// - admin: cookie sehat lain dari pool (bukan yang sudah dicoba).
 /// - tamu: cookie unassigned sehat lain, lalu cookie tamu lain.
-/// None = seluruh set sudah habis (user stuck sampai admin bertindak).
+/// None = seluruh set + cadangan tamu sudah habis (user stuck sampai
+/// admin bertindak).
+///
+/// "Token habis" di sini = cookie gagal/mati SAAT DIPAKAI (kuota habis
+/// / sesi mati di browser — pemanggil yang memetakan outcome browser
+/// ke pemanggilan ini). BUKAN dari probe token RSC: kolom
+/// `token_percent_used`/`token_status` hanya tampilan admin dan TIDAK
+/// PERNAH dipakai untuk memilih fallback.
 pub async fn next_fallback_cookie(
     pool: &PgPool,
     user_id: Option<Uuid>,
@@ -212,20 +265,37 @@ pub async fn next_fallback_cookie(
                 return Ok(top.into_iter().next().map(|c| c.id));
             }
             let assignments = cookies::list_user_assignments(pool, uid).await?;
+            let set = effective_set(&assignments, role);
             let current_slot = assignments
                 .iter()
                 .find(|a| a.cookie_id == current_pin)
                 .map(|a| a.slot);
-            let Some(current_slot) = current_slot else {
-                return Ok(None);
+            let next_in_set = match current_slot {
+                Some(slot) => set
+                    .iter()
+                    .filter(|a| a.slot > slot && a.status == "active")
+                    .filter(|a| !tried.contains(&a.cookie_id))
+                    .min_by_key(|a| a.slot)
+                    .map(|a| a.cookie_id),
+                // Pin di luar set: coba slot set yang belum dicoba.
+                None => set
+                    .iter()
+                    .filter(|a| a.status == "active")
+                    .filter(|a| !tried.contains(&a.cookie_id))
+                    .min_by_key(|a| a.slot)
+                    .map(|a| a.cookie_id),
             };
-            let set = effective_set(&assignments, role);
-            let next = set
-                .iter()
-                .filter(|a| a.slot > current_slot && a.status == "active")
-                .filter(|a| !tried.contains(&a.cookie_id))
-                .min_by_key(|a| a.slot);
-            Ok(next.map(|a| a.cookie_id))
+            if let Some(next) = next_in_set {
+                return Ok(Some(next));
+            }
+            // ADR-017 (E): set habis — cadangan cookie tamu sehat
+            // least-loaded yang belum dicoba (tamu sebagai cadangan
+            // token, bukan alokasi utama user login).
+            let guests = cookies::least_loaded_healthy(pool, tried, true, 10).await?;
+            Ok(guests
+                .into_iter()
+                .find(|c| c.is_guest && c.id != current_pin)
+                .map(|c| c.id))
         }
         None => {
             // Tamu: unassigned lain dulu, lalu cookie tamu lain.

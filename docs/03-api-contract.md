@@ -521,6 +521,28 @@ status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
   `guest_seen` = tamu anonim dari `cookie_guest_seen` (hash device
   dipotong 12 karakter; tanpa email/IP/isi). Hanya terisi dari chat
   mode native — mode muse2api tidak memakai cookie.
+  **Status token tersimpan + refresh massal (migrasi 0008, 8 Des
+  2026):** `UpstreamCookie` kini membawa `token_percent_used:
+  int?` (0..100, dari `usage.percentUsed` probe, atau dihitung
+  `100 * (1 - topupBalance/topupTotal)` bila persen tidak ada;
+  `null` bila keduanya tidak tersedia), `token_status:
+  'sufficient'|'exhausted'|'unknown'?`, dan `token_checked_at`.
+  `GET /api/admin/cookies/:id/usage` tetap mengembalikan bentuk lama
+  `{cookie_id, label, status, usage}` (usage = hasil mentah probe),
+  TAPI kini juga menyimpan hasil probe ke kolom token_* itu.
+  `POST /api/admin/cookies/usage-refresh` (admin, tanpa body) —
+  probe ulang SEMUA cookie SEQUENSIAL (satu per satu, bukan paralel),
+  simpan tiap hasil; cookie yang gagal di-probe mendapat status
+  `'unknown'` dan refresh lanjut; respons `{total, ok, exhausted,
+  unknown, results: [{cookie_id, label, status}]}` (`status` per
+  cookie = token_status-nya, `ok` = jumlah `'sufficient'`).
+  Nilai token_* HANYA tampilan admin — tidak dipakai alokasi/fallback
+  (probe RSC rapuh; "token habis" pemakaian = kegagalan saat cookie
+  dipakai). `login_users` di guest-users kini GABUNGAN pinned
+  conversations + jejak chat `cookie_user_usage` (dedupe per user_id,
+  `last_used` = max keduanya, `pinned_conversations` 0 bila hanya
+  dari usage) — tampil juga bila conversation sudah dihapus atau chat
+  lewat `/v1` tanpa conversation.
   Auto-rotasi + pengingat expiry (8 Des ~08:30 WIB, lokal saja,
   §16 docs/06): respons cookie (daftar + detail) kini membawa
   `expires_soon: boolean` (sisa umur < 6 jam) dan

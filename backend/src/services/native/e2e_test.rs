@@ -27,6 +27,7 @@ use crate::services::native::browser::detect_chromium_path;
 use crate::services::native::browser_headers::BROWSER_UA;
 use crate::services::native::client::NativeClient;
 use crate::services::native::health::run_health_check_once;
+use crate::services::native::pool;
 use crate::services::native::token_probe::{check_token_balance, BalanceStatus};
 use crate::services::upstream::{ChatContext, UpstreamMessage};
 
@@ -1066,4 +1067,275 @@ async fn native_e2e_mock() {
     })
     .await;
     assert!(res.is_ok(), "tes e2e kehabisan waktu 240 dtk");
+}
+
+// ---- Tes alokasi 0008 (ADR-017) — DB saja, tanpa Chromium/mock ----
+
+async fn insert_test_user(pool: &PgPool, email: &str, role: &str) -> uuid::Uuid {
+    sqlx::query_scalar::<_, uuid::Uuid>(
+        "INSERT INTO users (email, role) VALUES ($1, $2::user_role) RETURNING id",
+    )
+    .bind(email)
+    .bind(role)
+    .fetch_one(pool)
+    .await
+    .expect("insert user tes")
+}
+
+async fn mark_guest(pool: &PgPool, id: uuid::Uuid) {
+    sqlx::query("UPDATE upstream_cookies SET is_guest = TRUE WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("tandai cookie tamu");
+}
+
+/// (D) cookie nol-pemakai dulu + (E) fallback tamu sesudah set habis +
+/// helper status token / jejak pemakaian (migrasi 0008).
+#[tokio::test]
+async fn cookie_allocation_zero_user_and_guest_fallback() {
+    let res = tokio::time::timeout(Duration::from_secs(120), async {
+        let Some(pg) = TempPg::start().await else {
+            return; // Pesan skip sudah dicetak di start().
+        };
+        let key = [0u8; 32];
+        // schema.sql SUDAH membawa kolom/tabel 0008 — jalankan file
+        // migrasi 0008 di atasnya untuk membuktikan idempotensi.
+        let mig = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations/0008_cookie_token_status.sql"),
+        )
+        .expect("baca migrasi 0008");
+        sqlx::raw_sql(&mig)
+            .execute(&pg.pool)
+            .await
+            .expect("migrasi 0008 harus lolos (idempotent di atas schema.sql)");
+        sqlx::raw_sql(&mig)
+            .execute(&pg.pool)
+            .await
+            .expect("migrasi 0008 jalan kedua harus tetap lolos");
+
+        let a = insert_dummy_cookie(&pg.pool, &key, "t-A", "hatch_sess=t-a; hatch_vml=t-vml-a")
+            .await;
+        let b = insert_dummy_cookie(&pg.pool, &key, "t-B", "hatch_sess=t-b; hatch_vml=t-vml-b")
+            .await;
+        let g = insert_dummy_cookie(&pg.pool, &key, "t-G", "hatch_sess=t-g; hatch_vml=t-vml-g")
+            .await;
+        mark_guest(&pg.pool, g).await;
+
+        // (D1) Free user pertama: pin = salah satu cookie nol-pemakai
+        // (A/B) + assignment slot 1 ke cookie itu.
+        let u_free = insert_test_user(&pg.pool, "free1@tes.local", "free").await;
+        let pin1 = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_free), "free")
+            .await
+            .expect("pick free1");
+        assert!(
+            pin1 == Some(a) || pin1 == Some(b),
+            "free1 harus pin ke cookie nol-pemakai A/B, dapat: {pin1:?}"
+        );
+        let picked = pin1.unwrap();
+        let asg1 = cookies::list_user_assignments(&pg.pool, u_free)
+            .await
+            .expect("assignment free1");
+        assert_eq!(asg1.len(), 1, "free1 harus punya 1 assignment");
+        assert_eq!(asg1[0].cookie_id, picked);
+        assert_eq!(asg1[0].slot, 1);
+
+        // (D2) VIP user: pin = cookie nol-pemakai yang tersisa (bukan
+        // yang sudah dipakai free1) + assignment slot 1.
+        let other = if picked == a { b } else { a };
+        let u_vip = insert_test_user(&pg.pool, "vip1@tes.local", "vip").await;
+        let pin2 = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_vip), "vip")
+            .await
+            .expect("pick vip1");
+        assert_eq!(
+            pin2,
+            Some(other),
+            "vip1 harus pin ke cookie nol-pemakai tersisa"
+        );
+        let asg2 = cookies::list_user_assignments(&pg.pool, u_vip)
+            .await
+            .expect("assignment vip1");
+        assert_eq!(asg2.len(), 1);
+        assert_eq!(asg2[0].cookie_id, other);
+
+        // (D3) Tidak ada cookie nol-pemakai: cookie C unassigned TAPI
+        // 1 pinned conversation -> BUKAN nol-pemakai. Free user baru
+        // jatuh ke logika set tetap lama (least-loaded -> C).
+        let c = insert_dummy_cookie(&pg.pool, &key, "t-C", "hatch_sess=t-c; hatch_vml=t-vml-c")
+            .await;
+        let conv_c = crate::models::create_conversation(
+            &pg.pool,
+            Some(u_free),
+            None,
+            None,
+            "pin C",
+            "muse-spark",
+        )
+        .await
+        .expect("conversation pin C");
+        cookies::set_conversation_pin(&pg.pool, conv_c.id, c)
+            .await
+            .expect("pin C");
+        let u_free2 = insert_test_user(&pg.pool, "free2@tes.local", "free").await;
+        let pin3 = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_free2), "free")
+            .await
+            .expect("pick free2");
+        assert_eq!(
+            pin3,
+            Some(c),
+            "tanpa cookie nol-pemakai, free2 harus jatuh ke set tetap (C)"
+        );
+
+        // (D4) Slot penuh: VIP dengan 5 assignment + cookie Z
+        // nol-pemakai -> pin Z, TANPA assignment baru (tetap 5).
+        let u_vip2 = insert_test_user(&pg.pool, "vip2@tes.local", "vip").await;
+        let mut d_ids = Vec::new();
+        for i in 1..=5 {
+            let d = insert_dummy_cookie(
+                &pg.pool,
+                &key,
+                &format!("t-D{i}"),
+                &format!("hatch_sess=t-d{i}; hatch_vml=t-vml-d{i}"),
+            )
+            .await;
+            cookies::add_assignment(&pg.pool, u_vip2, d, i, None)
+                .await
+                .expect("assignment vip2");
+            d_ids.push(d);
+        }
+        let z = insert_dummy_cookie(&pg.pool, &key, "t-Z", "hatch_sess=t-z; hatch_vml=t-vml-z")
+            .await;
+        let pin4 = pool::pick_pin_for_new_conversation(&pg.pool, Some(u_vip2), "vip")
+            .await
+            .expect("pick vip2");
+        assert_eq!(pin4, Some(z), "vip2 slot penuh harus tetap pin ke Z");
+        let asg4 = cookies::list_user_assignments(&pg.pool, u_vip2)
+            .await
+            .expect("assignment vip2 sesudah pick");
+        assert_eq!(asg4.len(), 5, "vip2 harus tetap 5 assignment (tanpa tambah)");
+        assert!(
+            !asg4.iter().any(|x| x.cookie_id == z),
+            "Z tidak boleh masuk assignment vip2 yang slotnya penuh"
+        );
+
+        // (E1) Set habis (free, 1 slot) -> cadangan cookie tamu G.
+        let s1 = d_ids[0];
+        let u_free3 = insert_test_user(&pg.pool, "free3@tes.local", "free").await;
+        cookies::add_assignment(&pg.pool, u_free3, s1, 1, None)
+            .await
+            .expect("assignment free3");
+        let fb1 = pool::next_fallback_cookie(&pg.pool, Some(u_free3), "free", s1, &[s1])
+            .await
+            .expect("fallback free3");
+        assert_eq!(fb1, Some(g), "set free habis -> cadangan cookie tamu G");
+
+        // (E2) Set masih ada slot berikut (VIP slot 1 -> 2): tamu
+        // TIDAK dipakai — fallback tetap dalam set.
+        let u_vip3 = insert_test_user(&pg.pool, "vip3@tes.local", "vip").await;
+        cookies::add_assignment(&pg.pool, u_vip3, d_ids[0], 1, None)
+            .await
+            .expect("assignment vip3/1");
+        cookies::add_assignment(&pg.pool, u_vip3, d_ids[1], 2, None)
+            .await
+            .expect("assignment vip3/2");
+        let fb2 = pool::next_fallback_cookie(
+            &pg.pool,
+            Some(u_vip3),
+            "vip",
+            d_ids[0],
+            &[d_ids[0]],
+        )
+        .await
+        .expect("fallback vip3");
+        assert_eq!(fb2, Some(d_ids[1]), "VIP harus fallback ke slot 2, bukan tamu");
+
+        // (E3) Pin di luar set (cookie nol-pemakai tanpa assignment):
+        // fallback coba slot set yang belum dicoba dulu.
+        let fb3 = pool::next_fallback_cookie(&pg.pool, Some(u_free3), "free", z, &[z])
+            .await
+            .expect("fallback pin luar set");
+        assert_eq!(fb3, Some(s1), "pin luar set -> slot 1 set yang belum dicoba");
+
+        // (E4) Set + tamu sudah dicoba semua -> None.
+        let fb4 = pool::next_fallback_cookie(&pg.pool, Some(u_free3), "free", s1, &[s1, g])
+            .await
+            .expect("fallback habis");
+        assert_eq!(fb4, None, "set + tamu sudah dicoba -> None");
+
+        // (B) Status token: simpan + baca kembali lewat get_cookie.
+        cookies::update_cookie_token_status(&pg.pool, a, Some(87), "sufficient")
+            .await
+            .expect("simpan status token A");
+        let row_a = cookies::get_cookie(&pg.pool, a).await.expect("cookie A ada");
+        assert_eq!(row_a.token_percent_used, Some(87));
+        assert_eq!(row_a.token_status.as_deref(), Some("sufficient"));
+        assert!(
+            row_a.token_checked_at.is_some(),
+            "token_checked_at harus terisi"
+        );
+        cookies::update_cookie_token_status(&pg.pool, a, None, "unknown")
+            .await
+            .expect("simpan status unknown A");
+        let row_a2 = cookies::get_cookie(&pg.pool, a).await.expect("cookie A ada");
+        assert_eq!(row_a2.token_percent_used, None);
+        assert_eq!(row_a2.token_status.as_deref(), Some("unknown"));
+
+        // (C) Jejak pemakaian: upsert chat_count + gabungan login_users.
+        cookies::record_cookie_user_usage(&pg.pool, a, u_free)
+            .await
+            .expect("usage free1/A #1");
+        cookies::record_cookie_user_usage(&pg.pool, a, u_free)
+            .await
+            .expect("usage free1/A #2");
+        cookies::record_cookie_user_usage(&pg.pool, a, u_vip)
+            .await
+            .expect("usage vip1/A");
+        let usage = cookies::list_cookie_user_usage(&pg.pool, a)
+            .await
+            .expect("list usage A");
+        assert_eq!(usage.len(), 2, "usage A harus 2 user");
+        let u_free_row = usage.iter().find(|r| r.user_id == u_free).expect("baris free1");
+        assert_eq!(u_free_row.chat_count, 2, "chat_count free1 harus 2");
+        // Gabungan: u_free ada di usage saja (pinned_conversations 0),
+        // u_vip ada di pinned (conversation pin C? bukan — pin C milik
+        // u_free; buat conversation u_vip pin A) + usage.
+        let conv_a = crate::models::create_conversation(
+            &pg.pool,
+            Some(u_vip),
+            None,
+            None,
+            "pin A",
+            "muse-spark",
+        )
+        .await
+        .expect("conversation pin A");
+        cookies::set_conversation_pin(&pg.pool, conv_a.id, a)
+            .await
+            .expect("pin A");
+        let login_users = cookies::list_cookie_login_users(&pg.pool, a)
+            .await
+            .expect("list login users A");
+        assert_eq!(login_users.len(), 2, "login_users A harus 2 user (dedupe)");
+        let vip_row = login_users
+            .iter()
+            .find(|r| r.user_id == u_vip)
+            .expect("baris vip1");
+        assert_eq!(
+            vip_row.pinned_conversations, 1,
+            "vip1 pinned_conversations harus 1"
+        );
+        assert!(vip_row.last_used.is_some());
+        let free_row = login_users
+            .iter()
+            .find(|r| r.user_id == u_free)
+            .expect("baris free1");
+        assert_eq!(
+            free_row.pinned_conversations, 0,
+            "free1 hanya dari usage -> pinned 0"
+        );
+        assert!(free_row.last_used.is_some());
+    })
+    .await;
+    assert!(res.is_ok(), "tes alokasi 0008 kehabisan waktu 120 dtk");
 }

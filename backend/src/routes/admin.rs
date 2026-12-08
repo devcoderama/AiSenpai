@@ -173,7 +173,7 @@ use crate::services::cookie_header::{self, ParsedHeader};
 use crate::services::native::client::NativeClient;
 use crate::services::native::rotation;
 use crate::services::native::session::{probe_session, SessionProbe};
-use crate::services::native::token_probe::check_token_balance;
+use crate::services::native::token_probe::{check_token_balance, BalanceStatus, TokenBalance};
 
 /// Kunci enkripsi cookie wajib ada untuk semua endpoint cookie.
 /// (Installer menghasilkannya saat fresh install; bila belum ada,
@@ -330,10 +330,15 @@ pub async fn get_cookie(
 }
 
 /// GET /api/admin/cookies/:id/guest-users — "Pengguna yang pernah
-/// terhubung" (migrasi 0006). Dua sumber, dipisah jelas:
-/// (a) `login_users`: user LOGIN yang conversation-nya pernah pin ke
-///     cookie ini (dari `conversations.upstream_cookie_id` — bukan
-///     assignment; tampil juga bila assignment sudah dilepas).
+/// terhubung" (migrasi 0006 + 0008). Dua sumber, dipisah jelas:
+/// (a) `login_users`: user LOGIN yang pernah memakai cookie ini —
+///     GABUNGAN dua sumber (migrasi 0008): conversation yang pin ke
+///     cookie ini (`list_cookie_pinned_users`) + jejak chat
+///     (`cookie_user_usage`, ditulis client native sesudah Done —
+///     tampil juga bila conversation-nya sudah dihapus atau chat
+///     lewat /v1 tanpa conversation). Dedupe per user_id;
+///     `last_used` = max keduanya; `pinned_conversations` dari query
+///     pinned (0 bila hanya dari usage).
 /// (b) `guest_seen`: tamu ANONIM dari `cookie_guest_seen` — hash device
 ///     dipotong 12 karakter untuk tampil (hash utuh tidak pernah
 ///     keluar dari server), tanpa email/IP/isi.
@@ -347,7 +352,7 @@ pub async fn list_cookie_guest_users(
     let Some(cookie) = cookies::get_cookie(&state.pool, id).await else {
         return Err(AppError::NotFound("cookie tidak ditemukan".to_string()));
     };
-    let login_users = cookies::list_cookie_pinned_users(&state.pool, id).await?;
+    let login_users = cookies::list_cookie_login_users(&state.pool, id).await?;
     let seen = cookies::list_cookie_guest_seen(&state.pool, id).await?;
     let guest_seen: Vec<serde_json::Value> = seen
         .iter()
@@ -591,12 +596,44 @@ pub async fn test_cookie(
     })))
 }
 
+/// Hitung (percent_used, token_status) dari hasil probe mentah untuk
+/// disimpan ke `upstream_cookies` (migrasi 0008).
+/// - persen: `usage.percentUsed` bila ada (dibulatkan, dijepit 0..100);
+///   bila tidak ada, dihitung dari topup (`100 * (1 - balance/total)`,
+///   mis. balance=total -> 0% used — sesuai label upstream "0% used");
+///   NULL bila keduanya tidak tersedia.
+/// - status: mapping yang sama dengan probe (`sufficient` /
+///   `exhausted` / `unknown`).
+fn token_percent_and_status(balance: &TokenBalance) -> (Option<i32>, &'static str) {
+    let status = match balance.status {
+        BalanceStatus::Sufficient => "sufficient",
+        BalanceStatus::Exhausted => "exhausted",
+        BalanceStatus::Unknown => "unknown",
+    };
+    let percent = balance
+        .percent_used
+        .map(|p| p.round().clamp(0.0, 100.0) as i32)
+        .or_else(|| match (balance.topup_balance, balance.topup_total) {
+            (Some(bal), Some(total)) if total > 0 => Some(
+                ((1.0 - bal as f64 / total as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as i32,
+            ),
+            _ => None,
+        });
+    (percent, status)
+}
+
 /// GET /api/admin/cookies/{id}/usage — cek sisa token/kuota upstream
 /// cookie ini (probe Server Action muse.ai, §15 desain).
 /// Respons berisi angka MENTAH apa adanya (topupBalance/topupTotal +
 /// label upstream) + status: sufficient | exhausted | unknown.
 /// Probe "unknown" TIDAK mengubah status cookie dan TIDAK menggagalkan
 /// apa pun — lihat token_probe.rs.
+/// (Migrasi 0008: hasil probe JUGA disimpan ke kolom token_* cookie
+/// ini — `token_percent_used` / `token_status` / `token_checked_at` —
+/// supaya dashboard bisa menampilkan sisa token tanpa mem-probe ulang.
+/// Gagal simpan tidak menggagalkan respons.)
 pub async fn get_cookie_usage(
     State(state): State<AppState>,
     _admin: AdminUser,
@@ -623,11 +660,96 @@ pub async fn get_cookie_usage(
         &header,
     )
     .await;
+    let (percent, token_status) = token_percent_and_status(&balance);
+    if let Err(e) =
+        cookies::update_cookie_token_status(&state.pool, id, percent, token_status).await
+    {
+        tracing::warn!("usage: gagal menyimpan status token cookie {id}: {e}");
+    }
     Ok(Json(json!({
         "cookie_id": id,
         "label": cookie.label,
         "status": cookie.status,
         "usage": balance,
+    })))
+}
+
+/// POST /api/admin/cookies/usage-refresh — probe ulang sisa token
+/// SEMUA cookie sekaligus (migrasi 0008).
+/// Probe jalan SEQUENSIAL satu per satu (JANGAN paralel — satu sesi
+/// muse.ai per cookie, hindari rate-limit bersamaan); tiap hasil
+/// disimpan ke kolom token_* cookie itu (lihat
+/// `token_percent_and_status`). Cookie yang gagal di-probe (dekripsi
+/// gagal / probe unknown / DB error) mendapat status 'unknown' +
+/// percent NULL, dan refresh LANJUT ke cookie berikutnya.
+/// Respons ringkasan:
+/// `{total, ok, exhausted, unknown, results: [{cookie_id, label,
+/// status}]}` — `status` per cookie = token_status-nya, `ok` =
+/// jumlah 'sufficient'.
+pub async fn refresh_all_cookie_usage(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let key = require_enc_key(&state)?;
+    let list = cookies::list_cookies(&state.pool).await?;
+    let total = list.len();
+    let mut ok = 0usize;
+    let mut exhausted = 0usize;
+    let mut unknown = 0usize;
+    let mut results = Vec::with_capacity(total);
+    let client = reqwest::Client::new();
+    for cookie in &list {
+        let (percent, token_status): (Option<i32>, &str) =
+            match cookies::get_cookie_ciphertext(&state.pool, cookie.id).await {
+                Some((ciphertext, nonce)) => {
+                    match cookie_crypto::decrypt(&key, &nonce, &ciphertext)
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                    {
+                        Some(header) => {
+                            let balance = check_token_balance(
+                                &client,
+                                state.config.muse_token_probe_url.as_deref(),
+                                &header,
+                            )
+                            .await;
+                            token_percent_and_status(&balance)
+                        }
+                        None => (None, "unknown"),
+                    }
+                }
+                None => (None, "unknown"),
+            };
+        if let Err(e) = cookies::update_cookie_token_status(
+            &state.pool,
+            cookie.id,
+            percent,
+            token_status,
+        )
+        .await
+        {
+            tracing::warn!(
+                "usage-refresh: gagal menyimpan status token cookie {}: {e}",
+                cookie.id
+            );
+        }
+        match token_status {
+            "sufficient" => ok += 1,
+            "exhausted" => exhausted += 1,
+            _ => unknown += 1,
+        }
+        results.push(json!({
+            "cookie_id": cookie.id,
+            "label": cookie.label,
+            "status": token_status,
+        }));
+    }
+    Ok(Json(json!({
+        "total": total,
+        "ok": ok,
+        "exhausted": exhausted,
+        "unknown": unknown,
+        "results": results,
     })))
 }
 

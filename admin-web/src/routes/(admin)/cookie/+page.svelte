@@ -5,6 +5,7 @@
 		fetchCookies,
 		formatDate,
 		HttpError,
+		refreshAllCookieUsage,
 		type UpstreamCookie
 	} from '$lib/api';
 	import { dict, fmtNum, t } from '$lib/i18n';
@@ -16,6 +17,11 @@
 	let error = $state('');
 	let saving = $state(false);
 	let notice = $state('');
+
+	// Cek sisa token semua cookie (probe sequential di server).
+	let checkingAll = $state(false);
+	let checkSummary = $state('');
+	let checkErr = $state('');
 
 	// Form tambah cookie.
 	let label = $state('');
@@ -71,6 +77,30 @@
 		}
 	}
 
+	async function cekSemua() {
+		checkingAll = true;
+		checkErr = '';
+		checkSummary = '';
+		try {
+			const res = await refreshAllCookieUsage();
+			checkSummary = t().cookies.checkAllSummary(res.ok, res.exhausted, res.unknown);
+			await muat();
+		} catch (e) {
+			checkErr = e instanceof HttpError ? e.message : t().cookies.checkAllError;
+		} finally {
+			checkingAll = false;
+		}
+	}
+
+	function tokenBadgeClass(c: UpstreamCookie): string {
+		if (c.token_status === 'exhausted') return 'dead';
+		if (c.token_percent_used === null || c.token_percent_used === undefined)
+			return 'disabled';
+		if (c.token_percent_used >= 100) return 'dead';
+		if (c.token_percent_used >= 80) return 'rate_limited';
+		return 'active';
+	}
+
 	function statusLabel(s: string): string {
 		const d = t().cookies;
 		switch (s) {
@@ -104,6 +134,10 @@
 	<p class="muted">
 		{$dict.cookies.addHint}
 	</p>
+	<details class="muted">
+		<summary>{$dict.common.moreDetails}</summary>
+		<p class="muted">{$dict.cookies.addSteps}</p>
+	</details>
 	<label for="label">{$dict.cookies.labelLabel}</label>
 	<input
 		id="label"
@@ -141,6 +175,17 @@
 	<div class="actions"><button onclick={muat}>{$dict.common.retry}</button></div>
 {:else}
 	<div class="card">
+		<div class="actions" style="justify-content: flex-start;">
+			<button class="btn" disabled={checkingAll} onclick={cekSemua}>
+				{checkingAll ? $dict.cookies.checkingAll : $dict.cookies.checkAllBtn}
+			</button>
+		</div>
+		{#if checkSummary}
+			<p class="muted">{checkSummary}</p>
+		{/if}
+		{#if checkErr}
+			<div class="error">{checkErr}</div>
+		{/if}
 		<div class="table-wrap">
 			<table>
 				<thead>
@@ -149,6 +194,7 @@
 						<th>{$dict.cookies.colStatus}</th>
 						<th>{$dict.cookies.colCookie}</th>
 						<th>{$dict.cookies.colUse}</th>
+						<th>{$dict.cookies.colToken}</th>
 						<th>{$dict.cookies.colExpiry}</th>
 						<th>{$dict.cookies.colLastCheck}</th>
 					</tr>
@@ -177,12 +223,28 @@
 								{c.cookie_names.join(', ') || '—'}
 							</td>
 							<td>{fmtNum(c.use_count)}</td>
+							<td>
+								{#if c.token_status === 'exhausted'}
+									<span class="badge badge-dead">{$dict.cookies.tokenExhausted}</span>
+								{:else if c.token_percent_used !== null && c.token_percent_used !== undefined}
+									<span class="badge badge-{tokenBadgeClass(c)}"
+										>{$dict.cookies.tokenUsed(c.token_percent_used)}</span
+									>
+								{:else}
+									—
+								{/if}
+								{#if c.token_checked_at}
+									<br /><span class="muted" style="font-size: 0.8rem;"
+										>{formatDate(c.token_checked_at)}</span
+									>
+								{/if}
+							</td>
 							<td>{formatDate(c.expires_at)}</td>
 							<td>{formatDate(c.last_checked_at)}</td>
 						</tr>
 					{/each}
 					{#if cookies.length === 0}
-						<tr><td colspan="6" class="muted">{$dict.cookies.empty}</td></tr>
+						<tr><td colspan="7" class="muted">{$dict.cookies.empty}</td></tr>
 					{/if}
 				</tbody>
 			</table>

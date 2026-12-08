@@ -116,3 +116,42 @@ Catat setiap keputusan di sini dengan tanggal, biar tidak diulang / tidak lupa.
 
 ---
 <!-- Tambah ADR baru di bawah dengan nomor berurutan. Jangan hapus ADR lama — kalau keputusan berubah, tulis ADR baru yang membatalkan/mengganti ADR lama. -->
+
+## ADR-017 — Alokasi cookie: nol-pemakai dulu + fallback tamu sesudah set habis
+- Tanggal: 2026-12-08 (malam WIB)
+- Diputuskan oleh: Rams (via parent orchestrator — menggantikan sebagian keputusan set-tetap 8 Des 05:42 WIB)
+- Isi:
+  - MENGGANTIKAN sebagian keputusan "VIP = 5 cookie yang sama
+    selamanya / free = 1, set tidak pernah berubah" (8 Des 05:42):
+    untuk conversation BARU user login free/VIP, backend DAHULUKAN
+    cookie sehat non-tamu yang BELUM punya assignment DAN nol pinned
+    conversation. Bila user masih punya slot assignment kosong,
+    cookie itu ditambahkan ke set-nya (slot terendah MILIK user itu
+    yang kosong — tidak pernah merebut slot orang lain); bila slot
+    penuh, cukup pin saja tanpa assignment. Bila tidak ada cookie
+    nol-pemakai, logika set tetap lama berlaku tidak berubah.
+  - Fallback user login free/VIP: bila set sudah habis dicoba
+    (tidak ada slot berikut dalam set), cadangan terakhir = cookie
+    `is_guest` yang sehat dan least-loaded yang belum dicoba. Bila
+    tidak ada, None (stuck sampai admin bertindak).
+  - "Token habis" = cookie gagal/mati SAAT DIPAKAI (kuota habis /
+    sesi mati di browser) — itulah yang memicu fallback. BUKAN dari
+    probe token RSC: kolom `token_percent_used`/`token_status`
+    (migrasi 0008) hanya tampilan admin dan tidak pernah dipakai
+    alokasi/fallback (probe rapuh — next-action / x-deployment-id
+    bisa berubah tiap deploy muse.ai).
+  - Alasan: sesi tidak campur aduk (satu cookie = satu pemakai dulu,
+    cookie baru tidak langsung menampung banyak user) + tamu sebagai
+    cadangan token (cookie tamu yang selama ini menganggur jadi
+    penyelamat saat set user habis, tanpa mengubah alokasi tamu
+    sendiri).
+  - TIDAK berubah: cabang admin (semua cookie, tanpa assignment),
+    alokasi tamu (unassigned dulu lalu `is_guest`), mode muse2api
+    (tidak memakai cookie sama sekali).
+- Implementasi: migrasi 0008 (`token_*` di `upstream_cookies` +
+  tabel `cookie_user_usage`), `pool.rs::pick_pin_for_new_conversation`
+  + `next_fallback_cookie`, `cookies::update_cookie_token_status` /
+  `record_cookie_user_usage` / `list_cookie_login_users`,
+  `POST /api/admin/cookies/usage-refresh`, `client.rs` mencatat
+  usage sesudah Done. Tes baru
+  `cookie_allocation_zero_user_and_guest_fallback` (e2e_test.rs).

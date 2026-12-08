@@ -1368,6 +1368,46 @@ Modul 10 Fase 2 (client native).
     lolos. Belum di-push/deploy; deploy butuh jalankan migrasi 0006
     + hapus file upload tamu yatim di `UPLOAD_DIR`.
 
+33. **Status token cookie tersimpan + alokasi nol-pemakai + fallback
+    tamu (migrasi 0008 / ADR-017, 8 Des malam WIB, lokal saja, BELUM
+    di-push/deploy).** Migrasi `0008_cookie_token_status.sql`
+    (idempotent): kolom `token_percent_used INT` /
+    `token_status TEXT` (`sufficient`/`exhausted`/`unknown`) /
+    `token_checked_at TIMESTAMPTZ` di `upstream_cookies` + tabel baru
+    `cookie_user_usage` (PK `(cookie_id, user_id)`, `last_used_at`,
+    `chat_count`); `schema.sql` diperbarui sama (fresh install =
+    migrasi). Backend: `models/cookies.rs` (field baru di
+    `UpstreamCookie` + `COOKIE_COLS`, `update_cookie_token_status`,
+    `record_cookie_user_usage`, `list_cookie_user_usage`,
+    `list_cookie_login_users` — gabungan pinned + usage, dedupe per
+    user_id, `last_used` max, `pinned_conversations` 0 bila hanya
+    dari usage), `routes/admin.rs` (`GET .../usage` tetap bentuk lama
+    TAPI kini menyimpan hasil probe; `POST
+    /api/admin/cookies/usage-refresh` — probe SEQUENSIAL semua cookie,
+    gagal satu -> `'unknown'` + lanjut, respons `{total, ok,
+    exhausted, unknown, results: [{cookie_id, label, status}]}`;
+    `guest-users` kini pakai `list_cookie_login_users`),
+    `routes/mod.rs` (route baru), `services/native/pool.rs`
+    (ADR-017: `pick_pin_for_new_conversation` dahulukan cookie sehat
+    non-tamu tanpa assignment + nol pinned — tambah assignment bila
+    ada slot kosong milik user itu, pin saja bila penuh; bila tidak
+    ada, set tetap lama; `next_fallback_cookie` user login: set habis
+    -> cookie `is_guest` sehat least-loaded yang belum dicoba; pin di
+    luar set -> coba slot set yang belum dicoba dulu; admin/tamu
+    tidak berubah), `services/native/client.rs` (sesudah Done:
+    `record_cookie_user_usage` untuk user LOGIN — tercakup `/api/chat`
+    + `/v1` tanpa conversation + admin; tamu tetap `record_guest_seen`;
+    error dicatat, chat tidak gagal). "Token habis" = kegagalan saat
+    cookie dipakai, BUKAN probe — probe hanya tampilan admin.
+    Verifikasi: `cargo check` 0 error; `cargo test` 127/127 lolos
+    (126 lama + 1 baru
+    `cookie_allocation_zero_user_and_guest_fallback`: D1–D4 + E1–E4 +
+    status token + usage/merge, DB temp PG 16 tanpa Chromium);
+    migrasi 0001–0008 berurutan lolos di cluster PG 16 kosong +
+    rerun 0008 idempotent + `schema.sql` fresh install lolos
+    (3 kolom token + tabel `cookie_user_usage` terverifikasi).
+    Deploy butuh jalankan migrasi 0008 di VPS (installer).
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB

@@ -150,6 +150,16 @@
 		}
 	}
 
+	/** Warna badge sisa token tersimpan: <80% hijau, >=80% kuning, habis merah. */
+	function tokenBadgeClass(c: UpstreamCookie): string {
+		if (c.token_status === 'exhausted') return 'dead';
+		if (c.token_percent_used === null || c.token_percent_used === undefined)
+			return 'disabled';
+		if (c.token_percent_used >= 100) return 'dead';
+		if (c.token_percent_used >= 80) return 'rate_limited';
+		return 'active';
+	}
+
 	async function ujiChat() {
 		busy = 'testchat';
 		error = '';
@@ -267,6 +277,16 @@
 			<span class="badge badge-free">{$dict.cookies.guestBadge}</span>
 		{/if}
 	</p>
+	<details class="muted">
+		<summary>{$dict.common.moreDetails}</summary>
+		<ul>
+			<li>{$dict.cookies.allocAdmin}</li>
+			<li>{$dict.cookies.allocVip}</li>
+			<li>{$dict.cookies.allocFree}</li>
+			<li>{$dict.cookies.allocGuest}</li>
+			<li>{$dict.cookies.modeNote}</li>
+		</ul>
+	</details>
 
 	{#if error}
 		<div class="error">{error}</div>
@@ -280,6 +300,28 @@
 			<table>
 				<tbody>
 					<tr><th>{$dict.cookies.colNames}</th><td>{cookie.cookie_names.join(', ') || '—'}</td></tr>
+					<tr>
+						<th>{$dict.cookies.colToken}</th>
+						<td>
+							{#if cookie.token_status === 'exhausted'}
+								<span class="badge badge-dead">{$dict.cookies.tokenExhausted}</span>
+							{:else if cookie.token_percent_used !== null && cookie.token_percent_used !== undefined}
+								<span class="badge badge-{tokenBadgeClass(cookie)}"
+									>{$dict.cookies.tokenUsed(cookie.token_percent_used)}</span
+								>
+							{:else}
+								—
+							{/if}
+						</td>
+					</tr>
+					<tr>
+						<th>{$dict.cookies.colTokenStatus}</th>
+						<td>{cookie.token_status ? usageStatusLabel(cookie.token_status) : '—'}</td>
+					</tr>
+					<tr>
+						<th>{$dict.cookies.colTokenChecked}</th>
+						<td>{formatDate(cookie.token_checked_at)}</td>
+					</tr>
 					<tr>
 						<th>{$dict.cookies.colUseCount}</th>
 						<td>{fmtNum(cookie.use_count)} {$dict.cookies.requestsSuffix}</td>
@@ -342,27 +384,31 @@
 	<div class="card">
 		<h2 style="margin-top: 0;">{$dict.cookies.usageTitle}</h2>
 		<p class="muted">{$dict.cookies.usageHint}</p>
+		<details class="muted">
+			<summary>{$dict.common.moreDetails}</summary>
+			<p class="muted">{$dict.cookies.usageMore}</p>
+		</details>
 		{#if usage}
 			<div class="table-wrap">
 				<table>
 					<tbody>
 						<tr>
-							<th>Status</th>
+							<th>{$dict.cookies.usageColStatus}</th>
 							<td><span class="badge badge-{usage.status === 'sufficient' ? 'active' : usage.status === 'exhausted' ? 'rate_limited' : 'blocked'}">{usageStatusLabel(usage.status)}</span></td>
 						</tr>
-						<tr><th>Subscription</th><td>{usage.subscription_type ?? '—'} — {usage.tier_name ?? '—'} ({usage.tier_code ?? '—'})</td></tr>
-						<tr><th>% dipakai</th><td>{usage.percent_used !== null ? `${usage.percent_used}%` : '—'}</td></tr>
-						<tr><th>Quota</th><td>{usage.quota_status ?? '—'}</td></tr>
+						<tr><th>{$dict.cookies.usageColSubscription}</th><td>{usage.subscription_type ?? '—'} — {usage.tier_name ?? '—'} ({usage.tier_code ?? '—'})</td></tr>
+						<tr><th>{$dict.cookies.usageColPercent}</th><td>{usage.percent_used !== null ? `${usage.percent_used}%` : '—'}</td></tr>
+						<tr><th>{$dict.cookies.usageColQuota}</th><td>{usage.quota_status ?? '—'}</td></tr>
 						<tr>
-							<th>Reset</th>
+							<th>{$dict.cookies.usageColReset}</th>
 							<td>{usage.resets_at ? formatDate(new Date(usage.resets_at * 1000).toISOString()) : '—'}</td>
 						</tr>
-						<tr><th>Keterangan</th><td>{usage.status_subtitle ?? '—'}</td></tr>
-						<tr><th>Topup balance</th><td>{usage.topup_balance !== null ? fmtNum(usage.topup_balance) : '—'}</td></tr>
-						<tr><th>Topup total</th><td>{usage.topup_total !== null ? fmtNum(usage.topup_total) : '—'}</td></tr>
-						<tr><th>Label upstream</th><td>{usage.topup_row_label ?? '—'}</td></tr>
+						<tr><th>{$dict.cookies.usageColSubtitle}</th><td>{usage.status_subtitle ?? '—'}</td></tr>
+						<tr><th>{$dict.cookies.usageColTopupBalance}</th><td>{usage.topup_balance !== null ? fmtNum(usage.topup_balance) : '—'}</td></tr>
+						<tr><th>{$dict.cookies.usageColTopupTotal}</th><td>{usage.topup_total !== null ? fmtNum(usage.topup_total) : '—'}</td></tr>
+						<tr><th>{$dict.cookies.usageColTopupLabel}</th><td>{usage.topup_row_label ?? '—'}</td></tr>
 						{#if usage.note}
-							<tr><th>Catatan</th><td>{usage.note}</td></tr>
+							<tr><th>{$dict.cookies.usageColNote}</th><td>{usage.note}</td></tr>
 						{/if}
 					</tbody>
 				</table>
@@ -381,6 +427,10 @@
 			<p class="muted">
 				{$dict.cookies.replaceHint}
 			</p>
+			<details class="muted">
+				<summary>{$dict.common.moreDetails}</summary>
+				<p class="muted">{$dict.cookies.replaceMore}</p>
+			</details>
 			<label for="new-header">{$dict.cookies.newHeaderLabel}</label>
 			<textarea
 				id="new-header"
@@ -433,6 +483,10 @@
 		<p class="muted">
 			{$dict.cookies.affectedHint}
 		</p>
+		<details class="muted">
+			<summary>{$dict.common.moreDetails}</summary>
+			<p class="muted">{$dict.cookies.affectedMore}</p>
+		</details>
 		<div class="table-wrap">
 			<table>
 				<thead>
@@ -469,8 +523,14 @@
 		<p class="muted">
 			{$dict.cookies.everConnectedHint}
 		</p>
+		<details class="muted">
+			<summary>{$dict.common.moreDetails}</summary>
+			<p class="muted">{$dict.cookies.everMore}</p>
+		</details>
 		{#if guestUsersLoading}
 			<Skeleton lines={3} />
+		{:else if pinnedUsers.length === 0 && guestSeen.length === 0}
+			<p class="muted">{$dict.cookies.noUsageNote}</p>
 		{:else}
 			<h3>{$dict.cookies.everLoginTitle}</h3>
 			<div class="table-wrap">

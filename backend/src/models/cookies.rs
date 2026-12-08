@@ -33,6 +33,14 @@ pub struct UpstreamCookie {
     /// atau rotasi memperpanjang expiry keluar jendela <6 jam.
     pub expiry_warned_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
+    /// Hasil probe token RSC terakhir (migrasi 0008): persen kuota
+    /// terpakai (0..100), status 'sufficient'/'exhausted'/'unknown',
+    /// dan kapan probe itu jalan. TAMPILAN ADMIN SAJA — tidak dipakai
+    /// alokasi/fallback (probe rapuh; "token habis" pemakaian =
+    /// kegagalan saat cookie dipakai, bukan kolom ini).
+    pub token_percent_used: Option<i32>,
+    pub token_status: Option<String>,
+    pub token_checked_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Dihitung SQL: expires_at < sekarang + 6 jam (§16). Bukan kolom
@@ -95,7 +103,7 @@ const COOKIE_COLS: &str = "id, label, is_guest, cookie_names, status::text AS st
     expires_at, last_checked_at, last_used_at, use_count, rotation_noted_at, \
     last_rotation_names, expiry_warned_at, \
     (expires_at IS NOT NULL AND expires_at < now() + interval '6 hours') AS expires_soon, \
-    last_error, created_at, updated_at";
+    last_error, token_percent_used, token_status, token_checked_at, created_at, updated_at";
 
 pub async fn create_cookie(
     pool: &PgPool,
@@ -529,4 +537,149 @@ pub async fn list_cookie_pinned_users(
     .bind(cookie_id)
     .fetch_all(pool)
     .await
+}
+
+// ============================================================================
+// Migrasi 0008 — status token probe + jejak pemakaian per user login.
+// ============================================================================
+
+/// Simpan hasil probe token RSC ke kolom `upstream_cookies`
+/// (token_percent_used / token_status / token_checked_at = sekarang).
+/// `percent_used`: Some(0..=100) atau None bila probe tidak memberi
+/// angka yang bisa dihitung. `status`: 'sufficient' | 'exhausted' |
+/// 'unknown' (mapping yang sama dengan `get_cookie_usage`).
+/// Hanya tampilan admin — TIDAK mengubah status cookie dan TIDAK
+/// dipakai alokasi/fallback.
+pub async fn update_cookie_token_status(
+    pool: &PgPool,
+    id: Uuid,
+    percent_used: Option<i32>,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE upstream_cookies SET token_percent_used = $2, token_status = $3, \
+         token_checked_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(percent_used)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Satu baris `cookie_user_usage` (migrasi 0008): user LOGIN pernah
+/// chat lewat cookie ini — berapa chat + terakhir kapan. Sumber kedua
+/// `login_users` di guest-users (digabung dengan pinned): tampil juga
+/// bila conversation-nya sudah dihapus atau chat lewat /v1 tanpa
+/// conversation.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CookieUserUsageRow {
+    pub cookie_id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub chat_count: i64,
+    pub last_used_at: DateTime<Utc>,
+}
+
+/// Catat SATU chat login yang memakai cookie ini (migrasi 0008, mode
+/// native saja — mode muse2api tidak memakai cookie apa pun).
+/// Upsert: chat_count + 1, last_used_at = sekarang. Kegagalan di sini
+/// tidak boleh menggagalkan chat (pemanggil mengabaikan error-nya) —
+/// jejak ini pelengkap, bukan inti. Dipanggil di titik yang sama
+/// dengan `touch_cookie_usage` (client.rs, sesudah Done).
+pub async fn record_cookie_user_usage(
+    pool: &PgPool,
+    cookie_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO cookie_user_usage (cookie_id, user_id, last_used_at, chat_count) \
+         VALUES ($1, $2, now(), 1) \
+         ON CONFLICT (cookie_id, user_id) DO UPDATE \
+         SET last_used_at = now(), chat_count = cookie_user_usage.chat_count + 1",
+    )
+    .bind(cookie_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Jejak pemakaian login per cookie ini (terbaru dulu).
+pub async fn list_cookie_user_usage(
+    pool: &PgPool,
+    cookie_id: Uuid,
+) -> Result<Vec<CookieUserUsageRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT u.cookie_id, u.user_id, us.email, us.role::text AS role, \
+                u.chat_count, u.last_used_at \
+         FROM cookie_user_usage u JOIN users us ON us.id = u.user_id \
+         WHERE u.cookie_id = $1 ORDER BY u.last_used_at DESC",
+    )
+    .bind(cookie_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Satu user LOGIN di seksi "pernah terhubung" — bentuk yang sama
+/// dengan `PinnedUserRow` (dipakai langsung sebagai `login_users` di
+/// respons guest-users).
+#[derive(Debug, Clone, Serialize)]
+pub struct LoginUserRow {
+    pub user_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub pinned_conversations: i64,
+    pub last_used: Option<DateTime<Utc>>,
+}
+
+/// Gabungan dua sumber `login_users` (migrasi 0008):
+/// conversation yang pin ke cookie ini (`list_cookie_pinned_users`)
+/// + jejak chat (`cookie_user_usage` — tampil juga bila
+/// conversation-nya sudah dihapus atau chat lewat /v1 tanpa
+/// conversation). Dedupe per user_id; `last_used` = max keduanya;
+/// `pinned_conversations` dari query pinned (0 bila hanya dari usage).
+/// Urut last_used terbaru dulu (NULL terakhir).
+pub async fn list_cookie_login_users(
+    pool: &PgPool,
+    cookie_id: Uuid,
+) -> Result<Vec<LoginUserRow>, sqlx::Error> {
+    let pinned = list_cookie_pinned_users(pool, cookie_id).await?;
+    let usage = list_cookie_user_usage(pool, cookie_id).await?;
+    let mut merged: std::collections::HashMap<Uuid, LoginUserRow> =
+        std::collections::HashMap::new();
+    for p in pinned {
+        merged.insert(
+            p.user_id,
+            LoginUserRow {
+                user_id: p.user_id,
+                email: p.email,
+                role: p.role,
+                pinned_conversations: p.pinned_conversations,
+                last_used: p.last_used,
+            },
+        );
+    }
+    for u in usage {
+        merged
+            .entry(u.user_id)
+            .and_modify(|e| {
+                e.last_used = match (e.last_used, Some(u.last_used_at)) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+            })
+            .or_insert(LoginUserRow {
+                user_id: u.user_id,
+                email: u.email,
+                role: u.role,
+                pinned_conversations: 0,
+                last_used: Some(u.last_used_at),
+            });
+    }
+    let mut rows: Vec<LoginUserRow> = merged.into_values().collect();
+    rows.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+    Ok(rows)
 }

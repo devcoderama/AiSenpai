@@ -670,6 +670,26 @@ impl NativeClient {
             match result.outcome {
                 BrowserOutcome::Done => {
                     let _ = cookies::touch_cookie_usage(&self.pool, current).await;
+                    // Jejak pemakaian login (migrasi 0008): user LOGIN
+                    // yang chat lewat cookie ini — untuk seksi "pernah
+                    // terhubung" di admin. Tercakup: /api/chat (ada
+                    // conversation) DAN /v1 tanpa conversation (API key
+                    // — user_id pemilik key) DAN admin. Tamu TIDAK
+                    // masuk sini (jejak tamu = record_guest_seen di
+                    // bawah). Gagal catat = log saja, chat tetap
+                    // berhasil. Mode muse2api tidak lewat sini sama
+                    // sekali (tidak memakai cookie).
+                    if let Some(uid) = plan.user_id {
+                        if let Err(e) = cookies::record_cookie_user_usage(
+                            &self.pool, current, uid,
+                        )
+                        .await
+                        {
+                            tracing::warn!(
+                                "cookie user usage: gagal mencatat pemakaian cookie {current} oleh {uid}: {e}"
+                            );
+                        }
+                    }
                     // Id thread akhir (D14): /thread/new baru mendapat
                     // id sesudah pesan terkirim — kunci sekarang bila
                     // belum tercatat lewat event (atau berbeda).

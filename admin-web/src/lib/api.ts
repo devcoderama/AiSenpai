@@ -282,6 +282,11 @@ export interface UpstreamCookie {
 	last_error: string | null;
 	created_at: string;
 	updated_at: string;
+	/** Sisa token upstream tersimpan di DB (diisi probe usage-refresh /
+	 *  cek manual; null = belum pernah dicek). */
+	token_percent_used: number | null;
+	token_status: 'sufficient' | 'exhausted' | 'unknown' | null;
+	token_checked_at: string | null;
 }
 
 export interface CookieAssignment {
@@ -412,6 +417,26 @@ export async function getCookieUsage(
 	id: string
 ): Promise<{ cookie_id: string; label: string; status: string; usage: CookieUsage }> {
 	return apiAuth(`/api/admin/cookies/${id}/usage`);
+}
+
+/**
+ * Probe sisa token SEMUA cookie sekaligus (sequential di server —
+ * bisa agak lama; pemanggil tampilkan state loading).
+ */
+export interface CookieUsageRefreshResult {
+	cookie_id: string;
+	label: string;
+	status: string;
+}
+
+export async function refreshAllCookieUsage(): Promise<{
+	total: number;
+	ok: number;
+	exhausted: number;
+	unknown: number;
+	results: CookieUsageRefreshResult[];
+}> {
+	return apiAuth('/api/admin/cookies/usage-refresh', { method: 'POST', body: {} });
 }
 
 export async function testChatCookie(

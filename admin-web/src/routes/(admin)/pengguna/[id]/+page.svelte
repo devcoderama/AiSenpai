@@ -193,6 +193,10 @@
 		<p class="muted">
 			{$dict.users.cookiesHint}
 		</p>
+		<details class="muted">
+			<summary>{$dict.common.moreDetails}</summary>
+			<p class="muted">{$dict.users.cookiesDetails}</p>
+		</details>
 		{#if cookieError}
 			<div class="error">{cookieError}</div>
 		{/if}

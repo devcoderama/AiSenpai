@@ -284,7 +284,6 @@
 				</tbody>
 			</table>
 		</div>
-		<p class="muted small">{$dict.methods.hint}</p>
 		<div class="actions">
 			<button onclick={muat}>{$dict.common.reload}</button>
 		</div>

@@ -580,6 +580,11 @@ CREATE TABLE IF NOT EXISTS upstream_cookies (
   last_rotation_names     TEXT[] NOT NULL DEFAULT '{}',
   expiry_warned_at        TIMESTAMPTZ,
   last_error              TEXT,
+  -- Status token hasil probe RSC (migrasi 0008, 8 Des 2026): tampilan
+  -- admin saja — TIDAK dipakai alokasi/fallback (lihat 0008).
+  token_percent_used      INT,
+  token_status            TEXT,
+  token_checked_at        TIMESTAMPTZ,
   created_by              UUID REFERENCES users (id) ON DELETE SET NULL,
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -611,6 +616,23 @@ CREATE TABLE IF NOT EXISTS cookie_guest_seen (
 );
 CREATE INDEX IF NOT EXISTS idx_cookie_guest_seen_cookie
   ON cookie_guest_seen (cookie_id, last_seen DESC);
+
+-- ---------------------------------------------------------------------------
+-- cookie_user_usage — jejak pemakaian cookie oleh user LOGIN (migrasi
+-- 0008, 8 Des 2026). Satu baris per (cookie, user): jumlah chat +
+-- terakhir dipakai. Ditulis client native sesudah Done; sumber kedua
+-- `login_users` di GET /api/admin/cookies/:id/guest-users. Tamu tidak
+-- masuk sini (jejak tamu = cookie_guest_seen, migrasi 0006).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cookie_user_usage (
+  cookie_id    UUID NOT NULL REFERENCES upstream_cookies (id) ON DELETE CASCADE,
+  user_id      UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  chat_count   BIGINT NOT NULL DEFAULT 1,
+  PRIMARY KEY (cookie_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cookie_user_usage_cookie
+  ON cookie_user_usage (cookie_id, last_used_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- guest_ephemeral_sessions — sesi ephemeral yang sudah memakan 1 jatah

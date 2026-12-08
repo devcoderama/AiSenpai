@@ -118,6 +118,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/admin/cookies/{id}/test", post(admin::test_cookie))
         .route("/api/admin/cookies/{id}/test-chat", post(admin::test_chat_cookie))
         .route("/api/admin/cookies/{id}/usage", get(admin::get_cookie_usage))
+        .route("/api/admin/cookies/usage-refresh", post(admin::refresh_all_cookie_usage))
         .route("/api/admin/cookies/{id}/refresh", post(admin::refresh_cookie))
         .route("/api/admin/users/{id}/cookies", get(admin::list_user_cookies).post(admin::add_user_cookie))
         .route("/api/admin/users/{id}/cookies/{cookie_id}", axum::routing::delete(admin::remove_user_cookie))
