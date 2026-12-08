@@ -414,11 +414,12 @@ pub async fn chat_completions(
     // 4. Estimasi token prompt + cek kuota mingguan pemilik key.
     //    History diterjemahkan ke teks upstream (pesan tool /
     //    assistant tool_calls jadi baris deskriptor), lalu blok
-    //    instruksi tool DITEMPEL ke pesan user terakhir (bukan
+    //    instruksi tool DITEMPEL DI AWAL pesan user terakhir (bukan
     //    dikirim sebagai pesan system — muse2api tidak meneruskan
     //    pesan system ke model, terbukti tes live 8 Des 15:22 WIB:
-    //    instruksi "PISANG" di system diabaikan total). Estimasi
-    //    ikut menghitung blok itu.
+    //    instruksi "PISANG" di system diabaikan total; dibaca
+    //    sebelum pertanyaan supaya model pakai frame tool dulu).
+    //    Estimasi ikut menghitung blok itu.
     let mut upstream_messages: Vec<upstream::UpstreamMessage> =
         tool_emulation::translate_history(&to_incoming(&req.messages));
     if tools_active {
@@ -467,7 +468,12 @@ pub async fn chat_completions(
             "total_tokens": prompt_estimate + completion_estimate,
             "note": "Token adalah estimasi AiSenpai, bukan hitungan resmi upstream."
         });
-        match tool_emulation::parse_tool_calls(&content, &tool_defs) {
+        // Parse balasan jadi tool_calls: JSON dulu (bila model mau),
+        // lalu baris PERINTAH:/BACA: (konvensi yang dipatuhi model —
+        // lihat parse_command_lines). Satu call per balasan.
+        let parsed = tool_emulation::parse_tool_calls(&content, &tool_defs)
+            .or_else(|| tool_emulation::parse_command_lines(&content, &tool_defs));
+        match parsed {
             Some(parsed) => {
                 let leftover = if parsed.leftover_text.is_empty() {
                     None

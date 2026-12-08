@@ -327,17 +327,28 @@ ditampilkan dengan status itu (client tidak boleh mengirimnya).
 > native, jadi backend jadi PENERJEMAH (`backend/src/services/
 > tool_emulation.rs`, HANYA `/v1`): request berisi `tools` +
 > `tool_choice` ("auto"|"none"|"required"|{function:{name}}) disuntik
-> jadi instruksi prompt ke upstream; bila model membalas JSON
-> `{"tool_calls":[...]}` yang lolos validasi (nama terdaftar, arguments
-> objek, field `required` terpenuhi), respons dikembalikan OpenAI-
-> compatible (`message.tool_calls`, `finish_reason: "tool_calls"`);
-> bila tidak, balasan teks biasa (`finish_reason: "stop"`).
+> jadi instruksi prompt ke upstream. Mekanisme UTAMA (revisi 8 Des
+> 15:46 WIB): konvensi baris — bila client mendeklarasikan tool
+> terminal dan/atau baca file, model diminta membalas SATU BARIS
+> `PERINTAH: <perintah shell>` atau `BACA: <path file>`; backend
+> merakit JSON `arguments`-nya dari skema tool dan mengembalikan
+> `tool_calls` OpenAI-compatible (`finish_reason: "tool_calls"`).
+> JSON `{"tool_calls":[...]}` tetap diparse dulu sebagai cadangan,
+> dan instruksi JSON dipakai bila client tidak mendeklarasikan tool
+> terminal/baca file. Alasan: model TIDAK PERNAH memakai JSON untuk
+> tugas nyata (6 desain instruksi gagal live, termasuk baris generik
+> `PANGGIL: <tool> <JSON>`), tapi MEMATUHI `PERINTAH:`/`BACA:`
+> persis (tes live 8 Des 15:46 WIB) — upstream adalah agen Muse
+> sendiri (VM /home/hatch, tool native muse.*), jadi model hanya
+> diminta MENULIS perintah/path mentah, bukan mengadopsi format tool
+> client. Bila model tidak membalas baris itu, balasan teks biasa
+> (`finish_reason: "stop"`).
 > Eksekusi tool TETAP di client agen (Hermes/Cline/OpenCode) — backend
 > TIDAK PERNAH mengeksekusi tool. Request lanjutan membawa hasil tool
 > sebagai pesan role `"tool"` (diterjemahkan jadi teks
 > `[Hasil tool "<nama>": ...]` untuk upstream). Maks 32 tools.
-> Batasan jujur: BUKAN native — model kadang gagal mengikuti format
-> JSON (jatuh ke teks biasa); token membengkak karena tiap langkah agen
+> Batasan jujur: BUKAN native — model kadang tidak membalas baris
+> PERINTAH:/BACA: (jatuh ke teks biasa); token membengkak karena tiap langkah agen
 > mengirim ulang SELURUH history + hasil tool; streaming + tools =
 > jawaban dirakit dulu baru dikirim sekaligus (bukan token demi token).
 > `/api/chat` (web) TIDAK berubah — tanpa tools.
@@ -369,7 +380,7 @@ function:{name,arguments}}]`, arguments string JSON) dan
 lalu mengirim hasilnya sebagai pesan `{"role":"tool",
 "tool_call_id":"call_...","content":"..."}` di request berikut.
 Estimasi token prompt ikut menghitung blok instruksi tool yang
-disuntik. Blok instruksi ditempel ke pesan `user` terakhir, bukan
+disuntik. Blok instruksi ditempel di awal pesan `user` terakhir, bukan
 dikirim sebagai pesan `system` — muse2api tidak meneruskan pesan
 `system` ke model (terbukti tes live 8 Des 15:22 WIB: instruksi
 "PISANG" di system diabaikan total, model menjawab dari

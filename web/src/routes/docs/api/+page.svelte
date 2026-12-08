@@ -210,14 +210,17 @@ print(resp.usage)  # prompt/completion/total (estimasi)`}</code></pre>
 	<h2>7. Tool calling (emulasi)</h2>
 	<p>
 		Upstream AiSenpai (UI web muse.ai) tidak punya <code>tool_calls</code> native — jadi backend
-		menerjemahkan: <code>tools</code> yang lo kirim disuntik jadi instruksi ke model, dan bila
-		model membalas JSON <code>tool_calls</code>, backend mengembalikannya dalam format OpenAI.
-		Eksekusi tool tetap di agen lo (Hermes/Cline/OpenCode), <b>bukan</b> di server AiSenpai.
+		menerjemahkan: <code>tools</code> yang lo kirim disuntik jadi instruksi ke model. Mekanisme
+		utamanya konvensi baris: untuk tool terminal / baca file, model diminta membalas satu baris
+		<code>PERINTAH: &lt;perintah shell&gt;</code> atau <code>BACA: &lt;path file&gt;</code>,
+		lalu backend yang merakit JSON <code>tool_calls</code>-nya dan mengembalikannya dalam format
+		OpenAI. JSON <code>tool_calls</code> dari model tetap diterima sebagai cadangan. Eksekusi tool
+		tetap di agen lo (Hermes/Cline/OpenCode), <b>bukan</b> di server AiSenpai.
 	</p>
 	<p>
 		Catatan penting: pesan <code>system</code> <b>tidak diteruskan</b> upstream ke model (terbukti
 		tes live) — jadi system prompt agen lo tidak dibaca model. Yang dibaca model adalah pesan
-		<code>user</code> + blok instruksi tool yang ditempel backend ke pesan user terakhir.
+		<code>user</code> + blok instruksi tool yang ditempel backend di awal pesan user terakhir.
 	</p>
 	<p>Contoh gaya Hermes — agen minta baca file, model memanggil tool:</p>
 	<pre><code>{`curl https://router.app-premium.my.id/v1/chat/completions \\

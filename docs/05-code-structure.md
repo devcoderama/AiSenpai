@@ -1226,13 +1226,22 @@ Modul 10 Fase 2 (client native).
     `backend/src/services/tool_emulation.rs` (fungsi murni + 21 unit
     test) — `parse_tool_choice` ("auto"|"none"|"required"|fungsi
     spesifik), `validate_tools` (maks 32, nama unik, parameters objek),
-    `render_tool_instruction` (blok instruksi ditempel ke pesan user
-    TERAKHIR via `attach_tool_instruction` — pesan `system` TIDAK
-    diteruskan muse2api ke model, terbukti tes live 8 Des 15:22 WIB:
-    instruksi "PISANG" di system diabaikan total, model menjawab
-    "/home/hatch" dari pengetahuannya sendiri; "required"/fungsi
-    spesifik = WAJIB panggil),
-    `parse_tool_calls` (kandidat: seluruh teks -> blok ```json ->
+    `render_tool_instruction` + `parse_command_lines` + `attach_tool_instruction`
+    — mekanisme UTAMA konvensi baris (revisi 8 Des 15:46 WIB, sesudah
+    6 desain JSON gagal live): instruksi PENDEK ditempel di AWAL pesan
+    user terakhir (pesan `system` TIDAK diteruskan muse2api ke model,
+    terbukti tes "PISANG" 8 Des 15:22 WIB); model membalas SATU BARIS
+    `PERINTAH: <perintah shell>` (tool terminal) atau `BACA: <path>`
+    (tool baca file) — dipatuhi persis di tes live, sementara JSON
+    `tool_calls` + baris generik `PANGGIL: <tool> <JSON>` TIDAK
+    PERNAH dipakai model untuk tugas nyata. Backend merakit JSON
+    `arguments` dari skema tool (field string pertama) dan
+    mengembalikan `tool_calls` OpenAI-compatible; JSON tetap diparse
+    dulu sebagai cadangan + instruksi JSON dipakai bila client tidak
+    mendeklarasikan tool terminal/baca. Alasan model menolak JSON:
+    upstream adalah agen Muse sendiri (VM /home/hatch, tool native
+    muse.*) — ia tidak mengadopsi format tool client; konvensi baris
+    bekerja karena model hanya menulis perintah/path mentah. `parse_tool_calls` (kandidat: seluruh teks -> blok ```json ->
     substring '{'...'}'; validasi nama terdaftar + arguments objek +
     field `required`; gagal -> teks biasa, request tidak digagalkan),
     `build_tool_completion` / `build_tool_chunks` (finish_reason

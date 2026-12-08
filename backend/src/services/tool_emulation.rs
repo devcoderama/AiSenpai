@@ -5,19 +5,30 @@
 // `tool_calls` native. Backend ini jadi PENERJEMAH, bukan eksekutor:
 //   1. Terima `tools` + `tool_choice` dari client agen (Hermes /
 //      Cline / OpenCode) di POST /v1/chat/completions.
-//   2. Suntik daftar tool + instruksi format ketat ke prompt upstream.
-//   3. Parse balasan teks upstream: bila model membalas JSON
-//      {"tool_calls": [...]}, kembalikan `tool_calls` OpenAI-compatible
-//      ke client — eksekusi tool TETAP di client (agen), bukan di sini.
+//   2. Suntik daftar tool + instruksi ke prompt upstream — UTAMA
+//      konvensi baris `PERINTAH:` / `BACA:` (model mematuhinya;
+//      JSON `tool_calls` TIDAK PERNAH dipakai model untuk tugas
+//      nyata, jadi JSON hanya cadangan — lihat render_tool_instruction).
+//   3. Parse balasan teks upstream: JSON `{"tool_calls": [...]}` ATAU
+//      baris `PERINTAH:` / `BACA:` -> kembalikan `tool_calls`
+//      OpenAI-compatible ke client — eksekusi tool TETAP di client
+//      (agen), bukan di sini.
 //   4. Request lanjutan membawa hasil tool sebagai pesan role "tool";
 //      diterjemahkan jadi teks biasa untuk upstream.
 // Backend TIDAK PERNAH mengeksekusi tool apa pun. Scope HANYA /v1;
 // /api/chat (web) tidak disentuh.
 //
 // Batasan jujur (tulis juga di docs/03 §5 + halaman /docs/api):
-// - Bukan native: model kadang gagal mengikuti format JSON -> jatuh
-//   ke balasan teks biasa (finish_reason "stop"), client agen yang
-//   memutuskan langkah berikut.
+// - Bukan native: model TIDAK PERNAH memakai JSON `tool_calls`
+//   untuk tugas nyata (tes live 8 Des 15:40–15:46 WIB) — mekanisme
+//   UTAMA adalah konvensi baris `PERINTAH:` / `BACA:` yang dipatuhi
+//   model; JSON hanya cadangan. Bila model tidak membalas baris itu,
+//   jatuh ke balasan teks biasa (finish_reason "stop"), client agen
+//   yang memutuskan langkah berikut.
+// - Upstream model adalah agen Muse sendiri (VM /home/hatch, tool
+//   native muse.*) — ia tidak akan mengadopsi format tool client;
+//   konvensi baris bekerja karena model hanya diminta MENULIS
+//   perintah/path mentah, JSON dirakit backend.
 // - Token membengkak: tiap langkah agen mengirim ulang SELURUH
 //   history + hasil tool (model estimasi full-history, tokens.rs).
 // - Streaming + tools: balasan dirakit dulu dari upstream
@@ -127,7 +138,134 @@ pub fn validate_tools(defs: &[ToolDef]) -> Result<(), String> {
 /// TERAKHIR sebelum giliran model (bagian dari prompt upstream).
 /// `choice` menentukan kerasnya: "auto" boleh tidak memanggil,
 /// "required" / fungsi spesifik WAJIB memanggil.
+/// Cari tool terminal (jalankan perintah shell) di daftar: nama
+/// mengandung terminal/exec/shell/bash/run/command.
+pub fn find_terminal_tool(tools: &[ToolDef]) -> Option<&ToolDef> {
+    tools.iter().find(|t| {
+        let n = t.name.to_lowercase();
+        ["terminal", "exec", "shell", "bash", "run", "command"]
+            .iter()
+            .any(|k| n.contains(k))
+    })
+}
+
+/// Cari tool baca file: nama mengandung "read".
+pub fn find_read_tool(tools: &[ToolDef]) -> Option<&ToolDef> {
+    tools
+        .iter()
+        .find(|t| t.name.to_lowercase().contains("read"))
+}
+
+/// Field argumen string pertama di skema tool — dipakai backend untuk
+/// merakit `arguments` dari baris PERINTAH:/BACA: (model hanya menulis
+/// perintah/path mentah, JSON dirakit backend). None bila skema tidak
+/// punya field string (backend tidak bisa merakit -> bukan tool call).
+fn first_string_arg_field(tool: &ToolDef) -> Option<String> {
+    let schema = tool.parameters.clone()?;
+    let props = schema.get("properties")?.as_object()?;
+    props
+        .iter()
+        .find(|(_, v)| v.get("type").and_then(|x| x.as_str()) == Some("string"))
+        .map(|(k, _)| k.clone())
+}
+
+/// Render blok instruksi tool.
+///
+/// Dua mekanisme (temuan tes live 8 Des 15:40–15:46 WIB):
+/// - UTAMA — konvensi baris (bila client mendeklarasikan tool
+///   terminal dan/atau baca file): model TIDAK PERNAH memakai JSON
+///   `tool_calls` untuk tugas nyata — 6 desain instruksi JSON gagal
+///   (sistem, tempel user, reframe, few-shot, singkat+WAJIB, Inggris),
+///   model selalu menjawab langsung dari pengetahuannya sendiri
+///   ("/home/hatch", "tidak bisa diakses dari sini"). Tapi model
+///   MEMATUHI konvensi satu baris tanpa JSON: "PERINTAH: ls -la
+///   /storage/emulated/0/termux" dan "BACA: README.md" dibalas
+///   PERSIS seperti itu (tes curl 15:46 WIB). Jadi instruksi ini
+///   menyuruh model membalas SATU BARIS `PERINTAH: <perintah shell>`
+///   atau `BACA: <path file>`; backend (`parse_command_lines`)
+///   yang merakit JSON `tool_calls`-nya. Instruksi dibuat PENDEK
+///   (nama + deskripsi tool saja, tanpa skema JSON) — model patuh
+///   pada instruksi singkat dan langsung.
+/// - CADANGAN — instruksi JSON (`render_tool_instruction_json`):
+///   dipakai bila client TIDAK mendeklarasikan tool terminal/baca
+///   file (mis. hanya tool cuaca) — perilaku lama, dipertahankan
+///   supaya tool non-terminal tetap bisa dipanggil bila model mau.
 pub fn render_tool_instruction(tools: &[ToolDef], choice: &ToolChoice) -> String {
+    // tool_choice fungsi spesifik untuk tool BUKAN terminal/baca:
+    // konvensi baris tidak bisa mengungkapkannya -> JSON.
+    if let ToolChoice::Function(name) = choice {
+        let is_line_tool = find_terminal_tool(tools).is_some_and(|t| t.name == *name)
+            || find_read_tool(tools).is_some_and(|t| t.name == *name);
+        if !is_line_tool {
+            return render_tool_instruction_json(tools, choice);
+        }
+    }
+    let terminal = find_terminal_tool(tools);
+    let read = find_read_tool(tools);
+    if terminal.is_none() && read.is_none() {
+        return render_tool_instruction_json(tools, choice);
+    }
+    let mut s = String::from(
+        "[Instruksi — cara meminta data dari HP user. Ikuti dengan ketat.\n\
+         HP user (Android/Termux) punya tool berikut (yang menjalankannya agen di HP, BUKAN kamu):\n",
+    );
+    for (i, t) in tools.iter().enumerate() {
+        let desc = t.description.as_deref().unwrap_or("");
+        s.push_str(&format!("{}. {} — {desc}\n", i + 1, t.name));
+    }
+    if terminal.is_some() {
+        s.push_str(
+            "ATURAN: bila pertanyaan butuh perintah shell di HP user, JANGAN menjawab langsung. Balas dengan SATU baris: PERINTAH: <perintah shell>\n\
+             Contoh: \"coba ls ada file apa aja?\" → PERINTAH: ls -la\n",
+        );
+    }
+    if read.is_some() {
+        s.push_str(
+            "Bila pertanyaan butuh isi sebuah file di HP user, balas dengan SATU baris: BACA: <path file>\n\
+             Contoh: \"apa isi README.md?\" → BACA: README.md\n",
+        );
+    }
+    s.push_str("Aturan balasan:\n");
+    match choice {
+        ToolChoice::Required => {
+            let kinds: Vec<&str> = [
+                terminal.map(|_| "PERINTAH:"),
+                read.map(|_| "BACA:"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            s.push_str(&format!(
+                "- Kamu WAJIB membalas dengan baris {} pada balasan ini.\n",
+                kinds.join(" atau ")
+            ));
+        }
+        ToolChoice::Function(name) => {
+            let kind = if find_terminal_tool(tools).is_some_and(|t| t.name == *name) {
+                "PERINTAH:"
+            } else {
+                "BACA:"
+            };
+            s.push_str(&format!(
+                "- Kamu WAJIB membalas dengan baris {kind} pada balasan ini (bukan cara lain).\n"
+            ));
+        }
+        ToolChoice::Auto => {
+            s.push_str("- Bila tidak perlu data dari HP user, balas teks biasa seperti biasa.\n");
+        }
+        ToolChoice::None => {
+            // Tidak pernah dirender (route tidak menyuntik bila "none").
+        }
+    }
+    s.push(']');
+    s
+}
+
+/// Instruksi JSON (cadangan): teks instruksi lama — daftar tool +
+/// skema JSON + aturan "balas HANYA dengan JSON tool_calls".
+/// Dipakai bila client tidak mendeklarasikan tool terminal/baca file,
+/// atau tool_choice fungsi spesifik menunjuk tool selain itu.
+fn render_tool_instruction_json(tools: &[ToolDef], choice: &ToolChoice) -> String {
     let mut s = String::from(
         "[Instruksi tool — ikuti dengan ketat. Kamu mempunyai akses ke tool berikut:\n",
     );
@@ -186,10 +324,13 @@ pub fn render_tool_instruction(tools: &[ToolDef], choice: &ToolChoice) -> String
 /// Hermes tidak pernah memanggil tool meski blok instruksi disuntik
 /// sebagai pesan system terakhir — model menjawab dari pengetahuannya
 /// sendiri ("/home/hatch" + daftar file layout standar Muse) tanpa
-/// pernah melihat definisi tool. Pesan `user` SELALU sampai ke model,
-/// jadi blok instruksi ditempel di AKHIR pesan `user` terakhir.
-/// Bila history tidak punya pesan user sama sekali (hanya
-/// system/assistant), instruksi dikirim sebagai pesan user baru.
+/// pernah melihat definisi tool. Pesan `user` SELALU sampai ke model
+/// (tes PISANG di user message dipatuhi, bahkan di akhir pesan 2445
+/// karakter), jadi blok instruksi DITEMPEL DI AWAL pesan `user`
+/// terakhir — dibaca model SEBELUM pertanyaan, seperti system prompt
+/// yang selalu di depan. Bila history tidak punya pesan user sama
+/// sekali (hanya system/assistant), instruksi dikirim sebagai pesan
+/// user baru.
 pub fn attach_tool_instruction(
     messages: &mut Vec<UpstreamMessage>,
     tools: &[ToolDef],
@@ -197,8 +338,10 @@ pub fn attach_tool_instruction(
 ) {
     let instruction = render_tool_instruction(tools, choice);
     if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
-        last_user.content.push_str("\n\n");
+        let original = std::mem::take(&mut last_user.content);
         last_user.content.push_str(&instruction);
+        last_user.content.push_str("\n\n");
+        last_user.content.push_str(&original);
     } else {
         messages.push(UpstreamMessage {
             role: "user".to_string(),
@@ -348,6 +491,76 @@ fn validate_tool_calls_json(json_str: &str, tools: &[ToolDef]) -> Option<Vec<Par
         });
     }
     Some(calls)
+}
+
+/// Parse baris `PERINTAH:` / `BACA:` dari balasan teks upstream ->
+/// tool_calls (SATU call per balasan; baris pertama yang cocok menang,
+/// baris itu dibuang dari `leftover_text`, sisa teks dipertahankan).
+///
+/// Alasan (tes live 8 Des 15:46 WIB): model TIDAK PERNAH memakai JSON
+/// `tool_calls` untuk tugas nyata — 6 desain instruksi JSON gagal,
+/// termasuk baris generik `PANGGIL: <tool> <JSON>` (model menjawab
+/// langsung "tidak bisa diakses dari sini"). Tapi model MEMATUHI
+/// konvensi satu baris TANPA JSON: "PERINTAH: ls -la
+/// /storage/emulated/0/termux" dan "BACA: README.md" dibalas PERSIS
+/// seperti itu. Backend yang merakit JSON `arguments`-nya dari skema
+/// tool (field string pertama, mis. "command"/"path"); eksekusi
+/// TETAP di client (agen di HP user), backend tidak menjalankan apa
+/// pun. Gagal (tidak ada baris / nilai kosong / tool tidak
+/// dideklarasikan / skema tanpa field string) -> None, balasan jadi
+/// teks biasa. Route mencoba `parse_tool_calls` (JSON) DULU, baru
+/// fungsi ini.
+pub fn parse_command_lines(text: &str, tools: &[ToolDef]) -> Option<ParsedToolCalls> {
+    let terminal = find_terminal_tool(tools);
+    let read = find_read_tool(tools);
+    let mut call: Option<ParsedToolCall> = None;
+    let mut kept: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if call.is_none() {
+            if let Some(rest) = t.strip_prefix("PERINTAH:") {
+                let value = rest.trim();
+                if !value.is_empty() {
+                    if let Some(tool) = terminal {
+                        if let Some(field) = first_string_arg_field(tool) {
+                            call = Some(make_call(tool, &field, value));
+                            continue;
+                        }
+                    }
+                }
+            } else if let Some(rest) = t.strip_prefix("BACA:") {
+                let value = rest.trim();
+                if !value.is_empty() {
+                    if let Some(tool) = read {
+                        if let Some(field) = first_string_arg_field(tool) {
+                            call = Some(make_call(tool, &field, value));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        kept.push(line);
+    }
+    let call = call?;
+    Some(ParsedToolCalls {
+        calls: vec![call],
+        leftover_text: kept.join("\n").trim().to_string(),
+    })
+}
+
+/// Rakit satu `ParsedToolCall` dari tool + nama field argumen + nilai
+/// mentah (perintah shell / path file) yang ditulis model.
+fn make_call(tool: &ToolDef, field: &str, value: &str) -> ParsedToolCall {
+    let mut args = serde_json::Map::new();
+    args.insert(field.to_string(), json!(value));
+    let args_value = Value::Object(args);
+    ParsedToolCall {
+        name: tool.name.clone(),
+        arguments_json: serde_json::to_string(&args_value)
+            .unwrap_or_else(|_| "{}".to_string()),
+        arguments: args_value,
+    }
 }
 
 /// Id tool call gaya OpenAI (`call_<32 hex>`).
@@ -580,6 +793,30 @@ mod tests {
         }
     }
 
+    fn terminal_tool() -> ToolDef {
+        ToolDef {
+            name: "terminal".to_string(),
+            description: Some("Jalankan perintah shell".to_string()),
+            parameters: Some(json!({
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            })),
+        }
+    }
+
+    fn read_tool() -> ToolDef {
+        ToolDef {
+            name: "read_file".to_string(),
+            description: Some("Baca isi sebuah file".to_string()),
+            parameters: Some(json!({
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            })),
+        }
+    }
+
     // --- render instruksi ---
 
     #[test]
@@ -615,10 +852,38 @@ mod tests {
         assert!(s.contains("HARUS memanggil tool"));
     }
 
+    #[test]
+    fn instruction_line_convention_for_terminal_and_read() {
+        let s = render_tool_instruction(&[terminal_tool(), read_tool()], &ToolChoice::Auto);
+        assert!(s.contains("PERINTAH:"));
+        assert!(s.contains("BACA:"));
+        assert!(s.contains("PERINTAH: ls -la"));
+        assert!(s.contains("BACA: README.md"));
+        assert!(!s.contains("\"tool_calls\""), "konvensi baris tanpa JSON");
+        assert!(!s.contains("Parameters (JSON Schema)"));
+    }
+
+    #[test]
+    fn instruction_line_required_forces_a_line() {
+        let s = render_tool_instruction(&[terminal_tool()], &ToolChoice::Required);
+        assert!(s.contains("WAJIB"));
+        assert!(s.contains("PERINTAH:"));
+    }
+
+    #[test]
+    fn instruction_line_function_names_its_line() {
+        let s = render_tool_instruction(
+            &[terminal_tool(), read_tool()],
+            &ToolChoice::Function("read_file".to_string()),
+        );
+        assert!(s.contains("WAJIB"));
+        assert!(s.contains("BACA:"));
+    }
+
     // --- attach instruksi ke pesan user (bukan system) ---
 
     #[test]
-    fn attach_appends_to_last_user_message_not_system() {
+    fn attach_prepends_to_last_user_message_not_system() {
         let tools = [weather_tool()];
         let mut msgs = vec![
             UpstreamMessage {
@@ -638,8 +903,8 @@ mod tests {
                 .any(|m| m.role == "system" && m.content.contains("Instruksi tool")),
             "instruksi tidak boleh jadi pesan system"
         );
-        assert!(msgs[1].content.starts_with("cek repo lokal"));
-        assert!(msgs[1].content.contains("[Instruksi tool"));
+        assert!(msgs[1].content.starts_with("[Instruksi tool"));
+        assert!(msgs[1].content.ends_with("cek repo lokal"));
         assert!(msgs[1].content.contains("get_weather"));
     }
 
@@ -799,6 +1064,52 @@ mod tests {
     fn parse_unknown_tool_in_nested_shape_is_plain_text() {
         let text = r#"{"tool_calls":[{"function":{"name":"delete_all","arguments":{}}}]}"#;
         assert!(parse_tool_calls(text, &[weather_tool()]).is_none());
+    }
+
+    // --- parse baris PERINTAH: / BACA: ---
+
+    #[test]
+    fn parse_perintah_line_becomes_terminal_call() {
+        let tools = [terminal_tool(), read_tool()];
+        let out = parse_command_lines(
+            "PERINTAH: ls -la /storage/emulated/0/termux",
+            &tools,
+        )
+        .unwrap();
+        assert_eq!(out.calls.len(), 1);
+        assert_eq!(out.calls[0].name, "terminal");
+        assert_eq!(
+            out.calls[0].arguments["command"],
+            "ls -la /storage/emulated/0/termux"
+        );
+        assert!(out.leftover_text.is_empty());
+    }
+
+    #[test]
+    fn parse_baca_line_becomes_read_call() {
+        let tools = [terminal_tool(), read_tool()];
+        let out = parse_command_lines("BACA: README.md", &tools).unwrap();
+        assert_eq!(out.calls[0].name, "read_file");
+        assert_eq!(out.calls[0].arguments["path"], "README.md");
+    }
+
+    #[test]
+    fn parse_command_line_amid_text_keeps_leftover() {
+        let tools = [terminal_tool()];
+        let out = parse_command_lines("Oke, aku cek dulu ya.\nPERINTAH: ls -la", &tools).unwrap();
+        assert_eq!(out.calls[0].arguments["command"], "ls -la");
+        assert_eq!(out.leftover_text, "Oke, aku cek dulu ya.");
+    }
+
+    #[test]
+    fn parse_command_line_without_matching_tool_is_plain_text() {
+        // PERINTAH: tanpa tool terminal yang dideklarasikan -> teks biasa.
+        assert!(parse_command_lines("PERINTAH: ls -la", &[read_tool()]).is_none());
+        assert!(parse_command_lines("BACA: README.md", &[terminal_tool()]).is_none());
+        // Nilai kosong -> teks biasa.
+        assert!(parse_command_lines("PERINTAH:   ", &[terminal_tool()]).is_none());
+        // Tanpa baris -> None.
+        assert!(parse_command_lines("halo, apa kabar?", &[terminal_tool()]).is_none());
     }
 
     // --- pemetaan respons ---
