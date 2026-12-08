@@ -1128,6 +1128,14 @@ Modul 10 Fase 2 (client native).
     native belum dukung media; perlu tes live di produksi
     (generate gambar/video beneran — butuh `MUSE2API_KEY`
     yang sudah ada di env VPS).
+    Perbaikan 8 Des ~12:02 WIB (go-ahead Rams "Gas perbaiki"):
+    detektor kini membuang kata pengisi "lagi"/"dong" sebelum
+    pencocokan — tes live curl 12:01 WIB membuktikan "buatkan
+    lagi gambar kuda" lolos dari deteksi (0 media_progress,
+    balasan teks "Nih bre, kudanya 🐴", attachments []). Unit
+    test baru `deteksi_kata_pengisi_lagi_dong`; `cargo test`
+    83/83, `cargo check` 0/0. Hanya `media_intent.rs` +
+    docs/03 + butir ini yang berubah; BELUM di-push.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

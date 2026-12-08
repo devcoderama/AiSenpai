@@ -177,7 +177,11 @@ Request:
   ambigu → chat biasa. Pemicu gambar: "buatkan/buat/buatin gambar |
   foto | ilustrasi | lukisan | kartun | poster | logo | sketsa",
   "gambarkan", "generate image", "draw …". Pemicu video (dicek dulu):
-  "buatkan/buat/buatin video | klip | film", "generate video". Negatif
+  "buatkan/buat/buatin video | klip | film", "generate video". Kata
+  pengisi "lagi"/"dong" di antara kata kerja dan kata benda dibuang
+  sebelum pencocokan ("buatkan lagi gambar kuda" → gambar "kuda";
+  perbaikan 8 Des 2026, tes live curl menemukan "lagi" memutus frasa).
+  Negatif
   (bukan media): "jelaskan gambar ini", "deskripsikan…", "apa itu…",
   "ceritakan…", "bagaimana cara…" — membahas media ≠ meminta dibuatkan.
   Pemicu tanpa subjek ("buatkan gambar" saja) → chat biasa. Kata benda

@@ -282,6 +282,16 @@ pub fn detect_media_intent(text: &str, has_attachments: bool) -> Option<MediaInt
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // Kata pengisi di antara kata kerja dan kata benda ("buatkan LAGI
+    // gambar kuda") — "lagi"/"dong" hanya penanda, bukan subjek, jadi
+    // dibuang sebelum pencocokan pemicu (8 Des 2026: "buatkan lagi
+    // gambar kuda" lolos dari deteksi karena "lagi" memutus frasa).
+    const FILLER_WORDS: &[&str] = &["lagi", "dong"];
+    let norm = norm
+        .split_whitespace()
+        .filter(|w| !FILLER_WORDS.contains(w))
+        .collect::<Vec<_>>()
+        .join(" ");
     if norm.is_empty() {
         return None;
     }
@@ -523,6 +533,35 @@ mod tests {
             detect_media_intent("buatkan logo kopi sederhana", false),
             Some(image("logo kopi sederhana"))
         );
+    }
+
+    #[test]
+    fn deteksi_kata_pengisi_lagi_dong() {
+        // "lagi"/"dong" di antara kata kerja dan kata benda (8 Des 2026:
+        // "buatkan lagi gambar kuda" lolos dari deteksi).
+        assert_eq!(
+            detect_media_intent("buatkan lagi gambar kuda", false),
+            Some(image("kuda"))
+        );
+        assert_eq!(
+            detect_media_intent("buatkan lagi video kucing menari", false),
+            Some(video("kucing menari", "9:16", 5))
+        );
+        assert_eq!(
+            detect_media_intent("tolong buatkan lagi gambar kucing oren", false),
+            Some(image("kucing oren"))
+        );
+        assert_eq!(
+            detect_media_intent("buatkan dong gambar kucing", false),
+            Some(image("kucing"))
+        );
+        // "lagi" di akhir tetap jalan (sudah jalan sebelum perbaikan).
+        assert_eq!(
+            detect_media_intent("buatkan gambar kuda lagi", false),
+            Some(image("kuda"))
+        );
+        // Tanpa subjek tetap chat biasa.
+        assert_eq!(detect_media_intent("buatkan lagi gambar", false), None);
     }
 
     #[test]
