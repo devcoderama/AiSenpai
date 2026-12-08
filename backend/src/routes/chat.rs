@@ -28,7 +28,6 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::auth;
 use crate::error::{AppError, AppResult};
 use crate::middleware::guest as guest_mw;
 use crate::models;
@@ -93,27 +92,24 @@ enum Caller {
     },
 }
 
+/// Tentukan siapa yang memanggil: user login atau tamu.
+/// `csrf_check` = true hanya untuk endpoint MUTASI (POST /api/chat,
+/// DELETE conversation): request via cookie di sana wajib lolos cek
+/// Origin/Referer. Endpoint GET (read-only) memanggil dengan false —
+/// cookie di sana tidak perlu cek CSRF (sesuai aturan docs/03 §0).
 async fn resolve_caller(
     state: &AppState,
     headers: &HeaderMap,
     connect_ip: Option<String>,
+    csrf_check: bool,
 ) -> AppResult<Caller> {
-    if let Some(auth_header) = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        // Header Authorization ada -> HARUS JWT valid. Token salah tidak
-        // boleh diam-diam jadi tamu.
-        let token = auth_header
-            .strip_prefix("Bearer ")
-            .ok_or(AppError::Unauthorized)?;
-        let claims = auth::verify_access_token(token, &state.config.jwt_secret)
-            .map_err(|_| AppError::Unauthorized)?;
-        let user = models::find_user_by_id(&state.pool, claims.sub)
-            .await?
-            .ok_or(AppError::Unauthorized)?;
-        if user.is_banned {
-            return Err(AppError::Unauthorized);
+    if let Some((token, source)) = crate::middleware::cookies::extract_access_token(headers) {
+        // Kredensial login ada (Bearer ATAU cookie) -> HARUS JWT valid.
+        // Token salah tidak boleh diam-diam jadi tamu.
+        let user = crate::middleware::auth::resolve_user(state, &token).await?;
+        if csrf_check && source == crate::middleware::cookies::AuthSource::Cookie {
+            // Mutasi via cookie -> cek CSRF.
+            crate::middleware::cookies::check_csrf(headers)?;
         }
         let lim = limits::effective_limits(&state.pool, user.id).await?;
         return Ok(Caller::User { user, limits: lim });
@@ -149,7 +145,7 @@ pub async fn chat(
     Json(req): Json<ChatRequest>,
 ) -> AppResult<Response> {
     let connect_ip = Some(connect_info.0.ip().to_string());
-    let caller = resolve_caller(&state, &headers, connect_ip).await?;
+    let caller = resolve_caller(&state, &headers, connect_ip, true).await?;
 
     // 1. Validasi model — hanya yang status='available' boleh dipilih.
     let model = models::find_model(&state.pool, &req.model)
@@ -520,7 +516,7 @@ pub async fn list_conversations(
     connect_info: ConnectInfo<SocketAddr>,
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
-    let caller = resolve_caller(&state, &headers, connect_ip).await?;
+    let caller = resolve_caller(&state, &headers, connect_ip, false).await?;
     let list = match caller {
         Caller::User { user, .. } => {
             models::list_conversations_for_user(&state.pool, user.id).await?
@@ -540,7 +536,7 @@ pub async fn get_conversation(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
-    let caller = resolve_caller(&state, &headers, connect_ip).await?;
+    let caller = resolve_caller(&state, &headers, connect_ip, false).await?;
     let conversation = match &caller {
         Caller::User { user, .. } => {
             models::find_conversation_for_user(&state.pool, id, user.id).await?
@@ -564,7 +560,7 @@ pub async fn delete_conversation(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
-    let caller = resolve_caller(&state, &headers, connect_ip).await?;
+    let caller = resolve_caller(&state, &headers, connect_ip, true).await?;
     let deleted = match &caller {
         Caller::User { user, .. } => {
             models::soft_delete_conversation(&state.pool, id, Some(user.id), None).await?
@@ -588,7 +584,7 @@ pub async fn usage(
     connect_info: ConnectInfo<SocketAddr>,
 ) -> AppResult<Json<serde_json::Value>> {
     let connect_ip = Some(connect_info.0.ip().to_string());
-    let caller = resolve_caller(&state, &headers, connect_ip).await?;
+    let caller = resolve_caller(&state, &headers, connect_ip, false).await?;
     let Caller::User { user, limits: lim } = caller else {
         return Err(AppError::Unauthorized);
     };

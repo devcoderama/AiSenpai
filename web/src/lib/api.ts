@@ -83,8 +83,15 @@ export class ApiError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Penyimpanan token + device id (localStorage, client-side saja)
+// Penyimpanan sesi (localStorage, client-side saja) — COOKIE AUTH
 // ---------------------------------------------------------------------------
+// Token TIDAK LAGI disimpan di localStorage: access/refresh JWT hidup
+// di cookie HttpOnly (`aisenpai_access` / `aisenpai_refresh`) yang
+// disetel server; browser mengirimnya otomatis (credentials: 'include').
+// Yang tersimpan di sini hanya info user (tampilan) + device id tamu.
+// Kunci token lama (LS_ACCESS/LS_REFRESH) dipertahankan HANYA untuk
+// dibersihkan sekali saat login/logout — supaya token legacy tidak
+// tertinggal membingungkan.
 
 function lsGet(key: string): string | null {
 	if (!browser) return null;
@@ -111,12 +118,6 @@ function lsDel(key: string) {
 	}
 }
 
-export function getAccessToken(): string | null {
-	return lsGet(LS_ACCESS);
-}
-export function getRefreshToken(): string | null {
-	return lsGet(LS_REFRESH);
-}
 export function getStoredUser(): User | null {
 	const raw = lsGet(LS_USER);
 	if (!raw) return null;
@@ -134,25 +135,12 @@ export function getStoredUser(): User | null {
 export const authUser = writable<User | null>(getStoredUser());
 
 /**
- * Baca klaim JWT (sub/email/role) dari payload token — HANYA untuk
- * tampilan (nama/role di UI). Server memverifikasi signature di setiap
- * request; client tidak pernah mempercayai klaim ini untuk otorisasi.
+ * Apakah (menurut UI) user login — dari info user tersimpan, BUKAN
+ * token. Server tetap sumber kebenaran sesi: request yang 401 akan
+ * membersihkan info ini (lihat apiFetch).
  */
-export function userFromToken(access: string): User | null {
-	try {
-		const payload = access.split('.')[1];
-		const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-		if (typeof json.sub === 'string' && typeof json.email === 'string') {
-			return { id: json.sub, email: json.email, role: json.role ?? 'free' };
-		}
-		return null;
-	} catch {
-		return null;
-	}
-}
-
 export function isLoggedIn(): boolean {
-	return !!getAccessToken();
+	return !!getStoredUser();
 }
 
 /** Device id tamu — dibuat sekali, dipakai terus (header X-Device-Id). */
@@ -168,31 +156,16 @@ export function getDeviceId(): string {
 	return id;
 }
 
-export function saveLogin(access: string, refresh: string, user: User) {
-	lsSet(LS_ACCESS, access);
-	lsSet(LS_REFRESH, refresh);
+/**
+ * Simpan sesi login: HANYA info user. Token hidup di cookie HttpOnly
+ * (disetel server lewat Set-Cookie); token legacy di localStorage
+ * dibersihkan supaya tidak tertinggal.
+ */
+export function saveLogin(user: User) {
 	lsSet(LS_USER, JSON.stringify(user));
+	lsDel(LS_ACCESS);
+	lsDel(LS_REFRESH);
 	authUser.set(user);
-}
-
-export function saveTokensFromFragment(hash: string): boolean {
-	// Format: #access_token=...&refresh_token=...
-	const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
-	const access = params.get('access_token');
-	const refresh = params.get('refresh_token');
-	if (!access || !refresh) return false;
-	lsSet(LS_ACCESS, access);
-	lsSet(LS_REFRESH, refresh);
-	// User untuk tampilan: decode klaim JWT (display-only).
-	const user = userFromToken(access);
-	if (user) {
-		lsSet(LS_USER, JSON.stringify(user));
-		authUser.set(user);
-	} else {
-		lsDel(LS_USER);
-		authUser.set(null);
-	}
-	return true;
 }
 
 export function clearLogin() {
@@ -206,22 +179,20 @@ export function clearLogin() {
 // fetch dengan auth + auto-refresh saat 401
 // ---------------------------------------------------------------------------
 
+/**
+ * Refresh access cookie lewat cookie `aisenpai_refresh` (server membaca
+ * cookie; body `{}` saja). Berhasil = cookie access baru sudah disetel
+ * server. Tidak ada token yang dibaca/disimpan di client.
+ */
 async function refreshAccessToken(): Promise<boolean> {
-	const refresh = getRefreshToken();
-	if (!refresh) return false;
 	try {
 		const res = await fetch(`${API_BASE}/api/auth/refresh`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ refresh_token: refresh })
+			credentials: 'include',
+			body: '{}'
 		});
-		if (!res.ok) return false;
-		const data = await res.json();
-		if (data.access_token) {
-			lsSet(LS_ACCESS, data.access_token);
-			return true;
-		}
-		return false;
+		return res.ok;
 	} catch {
 		return false;
 	}
@@ -247,18 +218,19 @@ export async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promis
 	const doFetch = async (): Promise<Response> => {
 		const headers: Record<string, string> = {};
 		if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-		const token = getAccessToken();
-		if (useAuth && token) headers['Authorization'] = `Bearer ${token}`;
 		if (useDevice) headers['X-Device-Id'] = getDeviceId();
+		// Cookie HttpOnly dikirim otomatis (credentials: 'include').
+		// TIDAK ADA lagi header Authorization dari localStorage.
 		return fetch(`${API_BASE}${path}`, {
 			method,
 			headers,
+			credentials: 'include',
 			body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
 		});
 	};
 
 	let res = await doFetch();
-	if (res.status === 401 && useAuth && autoRefresh && getRefreshToken()) {
+	if (res.status === 401 && useAuth && autoRefresh) {
 		if (await refreshAccessToken()) {
 			res = await doFetch();
 		}
@@ -302,22 +274,34 @@ export async function emailFinish(
 		'/api/auth/email/finish',
 		{ method: 'POST', body: { email, code }, auth: false }
 	);
-	saveLogin(data.access_token, data.refresh_token, data.user);
+	// Token di respons diabaikan web client — sesi hidup di cookie
+	// HttpOnly (disetel server). Hanya info user yang disimpan.
+	saveLogin(data.user);
 	return data;
 }
 
+/**
+ * Ambil user yang login dari server (GET /api/auth/me) — dipakai
+ * halaman callback OAuth (tanpa token di fragment) + pemulihan sesi.
+ * Menyimpan info user ke localStorage + store.
+ */
+export async function fetchMe(): Promise<User> {
+	const data = await apiFetch<{ id: string; email: string; role: string }>('/api/auth/me');
+	const user: User = { id: data.id, email: data.email, role: data.role };
+	saveLogin(user);
+	return user;
+}
+
 export async function logout(): Promise<void> {
-	const refresh = getRefreshToken();
-	if (refresh) {
-		try {
-			await apiFetch('/api/auth/logout', {
-				method: 'POST',
-				body: { refresh_token: refresh },
-				autoRefresh: false
-			});
-		} catch {
-			/* tetap hapus token lokal */
-		}
+	try {
+		// Server membaca refresh token dari cookie; body `{}` saja.
+		await apiFetch('/api/auth/logout', {
+			method: 'POST',
+			body: {},
+			autoRefresh: false
+		});
+	} catch {
+		/* tetap hapus sesi lokal */
 	}
 	clearLogin();
 }
@@ -386,18 +370,16 @@ export async function streamChat(
 	cb: StreamCallbacks,
 	fallbackNonStream = true
 ): Promise<void> {
+	// Auth lewat cookie HttpOnly (credentials: 'include') — tanpa
+	// header Authorization. Tamu tetap dikenali lewat X-Device-Id.
 	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-	const token = getAccessToken();
-	if (token) headers['Authorization'] = `Bearer ${token}`;
 	headers['X-Device-Id'] = getDeviceId();
 
-	const doStream = async (accessToken: string | null): Promise<Response> => {
-		const h = { ...headers };
-		if (accessToken) h['Authorization'] = `Bearer ${accessToken}`;
-		else delete h['Authorization'];
+	const doStream = async (): Promise<Response> => {
 		return fetch(`${API_BASE}/api/chat`, {
 			method: 'POST',
-			headers: h,
+			headers,
+			credentials: 'include',
 			body: JSON.stringify({ ...body, stream: true })
 		});
 	};
@@ -425,9 +407,9 @@ export async function streamChat(
 		}
 	};
 
-	let res = await doStream(token);
-	if (res.status === 401 && getRefreshToken() && (await refreshAccessToken())) {
-		res = await doStream(getAccessToken());
+	let res = await doStream();
+	if (res.status === 401 && (await refreshAccessToken())) {
+		res = await doStream();
 	}
 	if (!res.ok) {
 		// Fallback non-stream bila server menolak streaming (jarang).

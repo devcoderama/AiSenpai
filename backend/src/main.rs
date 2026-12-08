@@ -47,8 +47,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // admin.app-premium.my.id dilepas 8 Des 06:34 WIB) — keduanya
     // SvelteKit di Vercel (keputusan Rams 8 Des 04:12 WIB), keduanya
     // manggil API ini dari browser. Dev lokal: Vite di 5173/5174.
-    // Token dikirim lewat header Authorization, bukan cookie — jadi
-    // tidak perlu allow_credentials.
+    // Login web memakai cookie HttpOnly (dual auth) — browser harus
+    // diizinkan mengirim kredensial (allow_credentials), dengan origin
+    // eksplisit dari predikat yang sama dengan cek CSRF
+    // (config::is_allowed_origin) — TIDAK PERNAH `*` bila credentials
+    // aktif. Admin tetap Bearer (cross-site, tanpa cookie).
     // Selain domain custom, semua origin *.vercel.app diizinkan:
     // URL deployment Vercel punya sufiks acak per deployment
     // (mis. aisenpai-ef19wk8r4-smilans-projects.vercel.app), jadi
@@ -58,20 +61,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(
             |origin: &axum::http::HeaderValue, _| {
-                let Ok(origin) = origin.to_str() else {
-                    return false;
-                };
-                matches!(
-                    origin,
-                    "https://app-premium.my.id"
-                        | "https://chat.app-premium.my.id"
-                        | "http://localhost:5173"
-                        | "http://127.0.0.1:5173"
-                        | "http://localhost:5174"
-                        | "http://127.0.0.1:5174"
-                ) || origin.ends_with(".vercel.app")
+                origin
+                    .to_str()
+                    .map(crate::config::is_allowed_origin)
+                    .unwrap_or(false)
             },
         ))
+        .allow_credentials(true)
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,

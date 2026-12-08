@@ -16,11 +16,13 @@
 //   4. Server menukar code dengan access token (server-to-server,
 //      client_secret TIDAK PERNAH ke browser), lalu ambil profil
 //      (email + id provider), cari/buat user, terbitkan JWT + refresh.
-//   5. Server balas 302 ke web: {APP_BASE_URL}{redirect}#access_token=...
-//      &refresh_token=... — token di FRAGMENT (#), bukan query (?):
-//      fragment tidak dikirim ke server di request berikutnya dan
-//      tidak masuk access log server. Web membaca fragment lalu
-//      menyimpannya di localStorage dan membersihkan URL.
+//   5. Server balas 302 ke origin target:
+//      - admin: {ADMIN_BASE_URL}{redirect}#access_token=...&refresh_token=...
+//        (token di FRAGMENT (#), bukan query — fragment tidak dikirim
+//        ke server di request berikutnya dan tidak masuk access log).
+//      - web: cookie HttpOnly disetel + redirect ke {APP_BASE_URL}{redirect}
+//        TANPA token di fragment; halaman callback memverifikasi sesi
+//        lewat GET /api/auth/me.
 //
 // Client ID/secret dari env (GOOGLE_CLIENT_ID/SECRET,
 // GITHUB_CLIENT_ID/SECRET). Bila kosong, endpoint provider itu
@@ -97,8 +99,9 @@ fn target_base_url<'a>(
     }
 }
 
-/// URL sukses OAuth: {base}{redirect}#access_token=...&refresh_token=...
+/// URL sukses OAuth (target=admin saja): {base}{redirect}#access_token=...
 /// Token di fragment (#), bukan query — tidak masuk log server.
+/// Target=web tidak memakai ini: cookie + redirect tanpa fragment.
 fn oauth_success_url(base: &str, redirect: &str, access: &str, refresh: &str) -> String {
     format!("{base}{redirect}#access_token={access}&refresh_token={refresh}")
 }
@@ -262,9 +265,28 @@ async fn finish_oauth_login(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let (access, refresh) = issue_tokens(state, &user, device_id.as_deref()).await?;
-    // Token di fragment (#): tidak terkirim ke server, tidak masuk log.
-    let url = oauth_success_url(base, redirect, &access, &refresh);
-    Ok(Redirect::to(&url).into_response())
+    match target {
+        OAuthTarget::Admin => {
+            // Admin cross-site (Vercel): tetap token di fragment (#) —
+            // cookie tidak bisa dipakai di sana.
+            let url = oauth_success_url(base, redirect, &access, &refresh);
+            Ok(Redirect::to(&url).into_response())
+        }
+        OAuthTarget::Web => {
+            // Web same-site: setel cookie HttpOnly lalu redirect TANPA
+            // token di fragment. Halaman callback web memverifikasi sesi
+            // lewat GET /api/auth/me (bukan membaca token dari URL).
+            let mut headers = HeaderMap::new();
+            crate::middleware::cookies::set_auth_cookies(
+                &mut headers,
+                &access,
+                &refresh,
+                state.config.cookie_domain.as_deref(),
+            );
+            let url = format!("{base}{redirect}");
+            Ok((headers, Redirect::to(&url)).into_response())
+        }
+    }
 }
 
 /// Target dari `state` di cabang error callback (provider mengembalikan

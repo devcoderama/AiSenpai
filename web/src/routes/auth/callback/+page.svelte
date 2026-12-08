@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { migrateGuest, saveTokensFromFragment } from '$lib/api';
+	import { fetchMe, migrateGuest } from '$lib/api';
 	import { dict } from '$lib/i18n';
 
 	let status = $state('');
@@ -19,15 +19,17 @@
 			goto('/masuk?oauth=ditolak');
 			return;
 		}
-		// Token dikirim backend di FRAGMENT (#access_token=...&refresh_token=...)
-		// — bukan query — supaya tidak masuk log server.
-		if (!saveTokensFromFragment(window.location.hash)) {
+		// Cookie auth: backend menyetel cookie HttpOnly lalu redirect
+		// ke sini TANPA token di fragment. Verifikasi sesi lewat
+		// GET /api/auth/me (sekalian mengisi info user untuk UI).
+		// Bila me gagal (401) -> sesi tidak terbentuk, tampilkan error.
+		try {
+			await fetchMe();
+		} catch {
 			error = $dict.callback.tokenMissing;
 			status = '';
 			return;
 		}
-		// Bersihkan fragment dari address bar (token jangan tertinggal di URL).
-		history.replaceState(null, '', '/auth/callback');
 		status = $dict.callback.migrating;
 		await migrateGuest();
 		goto('/chat');

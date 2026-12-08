@@ -16,6 +16,7 @@ use super::AppState;
 use crate::auth;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::AuthUser;
+use crate::middleware::cookies::{self, REFRESH_COOKIE};
 use crate::models;
 use crate::services::mail;
 
@@ -34,7 +35,21 @@ pub struct EmailFinishRequest {
 
 #[derive(Deserialize)]
 pub struct RefreshRequest {
-    pub refresh_token: String,
+    /// Opsional: bila kosong/absen, refresh token dibaca dari cookie
+    /// `aisenpai_refresh` (client web). Client Bearer (admin) tetap
+    /// kirim di body. Body boleh `{}` bila pakai cookie.
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+}
+
+/// Ambil refresh token: body didahulukan, lalu cookie.
+/// Dipakai refresh + logout — satu aturan untuk keduanya.
+fn refresh_token_from(req: &RefreshRequest, headers: &HeaderMap) -> Option<String> {
+    req.refresh_token
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| cookies::cookie_value(headers, REFRESH_COOKIE))
 }
 
 /// Harus `pub`: handler dipakai dari routes/mod.rs, dan Axum menolak
@@ -125,11 +140,14 @@ pub async fn email_start(
 }
 
 /// POST /api/auth/email/finish
+/// Respons JSON TETAP mengembalikan token seperti dulu (admin cross-site
+/// butuh itu) — cookie diset BERSAMAAN lewat `Set-Cookie` supaya web
+/// client bisa login tanpa menyimpan token di localStorage.
 pub async fn email_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<EmailFinishRequest>,
-) -> AppResult<Json<AuthResponse>> {
+) -> AppResult<(HeaderMap, Json<AuthResponse>)> {
     let email = req.email.trim().to_lowercase();
     let code = req.code.trim().to_string();
     if !valid_email(&email) || code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
@@ -158,19 +176,34 @@ pub async fn email_finish(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let (access, refresh) = issue_tokens(&state, &user, device_id.as_deref()).await?;
-    Ok(Json(AuthResponse {
-        access_token: access,
-        refresh_token: refresh,
-        user: user_response(&user),
-    }))
+    let mut out_headers = HeaderMap::new();
+    cookies::set_auth_cookies(
+        &mut out_headers,
+        &access,
+        &refresh,
+        state.config.cookie_domain.as_deref(),
+    );
+    Ok((
+        out_headers,
+        Json(AuthResponse {
+            access_token: access,
+            refresh_token: refresh,
+            user: user_response(&user),
+        }),
+    ))
 }
 
 /// POST /api/auth/refresh
+/// Refresh token dari body ATAU cookie `aisenpai_refresh`. Access token
+/// baru selalu disetel ulang sebagai cookie (refresh cookie TIDAK
+/// di-set ulang: refresh tidak rotasi, Max-Age-nya tidak diperpanjang).
 pub async fn refresh(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RefreshRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    let refresh_hash = auth::sha256_hex(req.refresh_token.trim());
+) -> AppResult<(HeaderMap, Json<serde_json::Value>)> {
+    let token = refresh_token_from(&req, &headers).ok_or(AppError::Unauthorized)?;
+    let refresh_hash = auth::sha256_hex(token.trim());
     let session = models::find_active_session(&state.pool, &refresh_hash)
         .await?
         .ok_or(AppError::Unauthorized)?;
@@ -183,23 +216,50 @@ pub async fn refresh(
     let access =
         auth::create_access_token(user.id, &user.email, &user.role, &state.config.jwt_secret)
             .map_err(|e| AppError::Internal(format!("gagal membuat JWT: {e}")))?;
-    Ok(Json(json!({ "access_token": access })))
+    let mut out_headers = HeaderMap::new();
+    cookies::set_access_cookie(
+        &mut out_headers,
+        &access,
+        state.config.cookie_domain.as_deref(),
+    );
+    Ok((out_headers, Json(json!({ "access_token": access }))))
 }
 
-/// POST /api/auth/logout — cabut refresh token ini saja.
+/// POST /api/auth/logout — cabut refresh token ini saja (body ATAU
+/// cookie) + hapus kedua cookie sesi. Tanpa token sama sekali pun
+/// tetap 200 + clear-cookie: logout tidak boleh gagal hanya karena
+/// sesi sudah tidak ada.
 pub async fn logout(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RefreshRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    let refresh_hash = auth::sha256_hex(req.refresh_token.trim());
-    if let Some(session) = models::find_active_session(&state.pool, &refresh_hash).await? {
-        models::revoke_session(&state.pool, session.id).await?;
+) -> AppResult<(HeaderMap, Json<serde_json::Value>)> {
+    if let Some(token) = refresh_token_from(&req, &headers) {
+        let refresh_hash = auth::sha256_hex(token.trim());
+        if let Some(session) = models::find_active_session(&state.pool, &refresh_hash).await? {
+            models::revoke_session(&state.pool, session.id).await?;
+        }
     }
-    Ok(Json(json!({ "message": "berhasil keluar" })))
+    let mut out_headers = HeaderMap::new();
+    cookies::clear_auth_cookies(&mut out_headers, state.config.cookie_domain.as_deref());
+    Ok((out_headers, Json(json!({ "message": "berhasil keluar" }))))
+}
+
+/// GET /api/auth/me — siapa yang login (dari Bearer ATAU cookie).
+/// Dipakai web client sesudah login OAuth via cookie (tidak ada token
+/// di fragment lagi) + pemulihan sesi saat reload: satu sumber kebenaran
+/// user yang tampil di UI, bukan klaim JWT yang di-decode client.
+pub async fn me(user: AuthUser) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(json!({
+        "id": user.id.to_string(),
+        "email": user.email,
+        "role": user.role,
+    })))
 }
 
 /// POST /api/auth/migrate-guest — pindahkan history tamu ke akun login.
-/// Header: Authorization Bearer <JWT> + X-Device-Id (device saat jadi tamu).
+/// Auth: Bearer ATAU cookie (extractor AuthUser) + X-Device-Id (device
+/// saat jadi tamu).
 pub async fn migrate_guest(
     State(state): State<AppState>,
     user: AuthUser,

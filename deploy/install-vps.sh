@@ -140,6 +140,7 @@ PORT=$API_PORT
 DATABASE_URL=postgres://aisenpai:$DBPASS@127.0.0.1:5432/aisenpai?sslmode=disable
 APP_BASE_URL=$APP_BASE_URL
 ADMIN_BASE_URL=https://aisenpai-teal.vercel.app
+COOKIE_DOMAIN=.app-premium.my.id
 API_BASE_URL=https://$DOMAIN_API
 MUSE2API_BASE_URL=https://muse2api.app-premium.my.id
 MUSE2API_KEY=
@@ -179,6 +180,13 @@ fi
 if ! grep -qs '^ADMIN_BASE_URL=' "$ENV_FILE"; then
   echo "ADMIN_BASE_URL=https://aisenpai-teal.vercel.app" >> "$ENV_FILE"
   say "ADMIN_BASE_URL ditambahkan ke $ENV_FILE (OAuth admin)."
+fi
+# Cookie auth (dual auth): instalasi lama belum punya COOKIE_DOMAIN —
+# tambahkan sekali tanpa mengubah nilai lain. Domain ini membuat cookie
+# sesi login dibagi antar-subdomain web + API di produksi.
+if ! grep -qs '^COOKIE_DOMAIN=' "$ENV_FILE"; then
+  echo "COOKIE_DOMAIN=.app-premium.my.id" >> "$ENV_FILE"
+  say "COOKIE_DOMAIN ditambahkan ke $ENV_FILE (cookie auth)."
 fi
 if ! grep -qs '^UPSTREAM_MODE=' "$ENV_FILE"; then
   echo "UPSTREAM_MODE=muse2api" >> "$ENV_FILE"

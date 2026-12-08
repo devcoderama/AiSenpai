@@ -7,11 +7,25 @@
 
 ## 0. Auth di setiap request
 
-| Cara | Header | Dipakai untuk |
-|------|--------|---------------|
-| JWT user | `Authorization: Bearer <access_jwt>` | Web + Android (login) |
+| Cara | Header / Cookie | Dipakai untuk |
+|------|-----------------|---------------|
+| JWT user (Bearer) | `Authorization: Bearer <access_jwt>` | Admin dashboard (cross-site) + Android + client lama |
+| JWT user (cookie) | Cookie `aisenpai_access` (HttpOnly) | Web client (same-site) |
 | API key client | `Authorization: Bearer sk-aisenpai-...` | Agent lain (Hermes, dll) — hanya `/v1/*` |
 | Tamu | tanpa header + `X-Device-Id: <device_id>` | Chat tamu, 5 chat / 30 menit |
+
+Dual auth (cookie auth, 8 Des 2026): access JWT diterima dari header
+`Authorization: Bearer` (didahulukan bila keduanya ada) ATAU cookie
+HttpOnly `aisenpai_access`. Cookie refresh: `aisenpai_refresh`.
+Atribut cookie: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`,
+`Domain` dari env `COOKIE_DOMAIN` (kosong = host-only untuk dev
+localhost; produksi `.app-premium.my.id`).
+CSRF: request MUTASI (POST/PUT/PATCH/DELETE) yang diautentikasi via
+cookie WAJIB membawa `Origin`/`Referer` yang ada di allowlist CORS
+— bila tidak ada/dari origin asing -> 403. Request GET (read-only)
+tidak perlu; request Bearer tidak kena cek ini (Bearer kebal CSRF).
+`GET /api/auth/me` mengembalikan user yang login (dipakai web sesudah
+OAuth via cookie).
 
 Access JWT: 15 menit. Refresh: `POST /api/auth/refresh` (refresh
 token 30 hari, hash saja di DB).
@@ -31,13 +45,20 @@ apakah email ada). Kode 6 digit, 10 menit, max 5 percobaan.
 ### `POST /api/auth/email/finish`
 Request: `{"email":"...","code":"123456"}`
 Response: `{"access_token":"...","refresh_token":"...","user":{"id":"...","email":"...","role":"free"}}`
+— JSON tetap seperti dulu (admin cross-site butuh token di body) +
+`Set-Cookie: aisenpai_access=...; HttpOnly; Secure; SameSite=Lax;
+Max-Age=900` dan `aisenpai_refresh=...; Max-Age=2592000` (Domain
+`.app-premium.my.id` di produksi). Web client memakai cookie dan
+mengabaikan token di JSON.
 
 ### `GET /api/auth/google` dan `GET /api/auth/github`
 Mulai OAuth (redirect ke provider). Query opsional:
 - `redirect=/chat` — path internal tujuan sesudah login (default
   `/auth/callback`); URL eksternal ditolak (anti open redirect).
 - `target=web|admin` — origin penerima token (default `web`):
-  `web` -> `{APP_BASE_URL}{redirect}#access_token=...`,
+  `web` -> cookie HttpOnly disetel + redirect ke
+  `{APP_BASE_URL}{redirect}` TANPA token di fragment (halaman callback
+  web memverifikasi sesi lewat `GET /api/auth/me`);
   `admin` -> `{ADMIN_BASE_URL}{redirect}#access_token=...`
   (dipakai dashboard admin; default `https://aisenpai-teal.vercel.app`).
   Target diikat ke `state` HMAC — menukar target sesudah start
@@ -45,21 +66,30 @@ Mulai OAuth (redirect ke provider). Query opsional:
   masih diterima sebagai `web` selama HMAC-nya valid.
 Callback: `GET /api/auth/google/callback?code=...` (sama untuk GitHub) —
 tukar code -> userinfo -> cari/buat user + identity -> balas
-access + refresh token di fragment URL ke origin target.
+sesuai target (cookie + redirect tanpa fragment untuk web; access +
+refresh token di fragment URL untuk admin).
 Bila user menolak OAuth di provider: redirect ke
 `{origin target}/masuk?oauth=ditolak`; bila akun diblokir:
 `{origin target}/masuk?oauth=akun_diblokir`.
 
 ### `POST /api/auth/refresh`
-Request: `{"refresh_token":"..."}` — Response: access token baru.
+Request: `{"refresh_token":"..."}` — atau `{}` bila refresh token
+dibaca dari cookie `aisenpai_refresh` (client web). Response: access
+token baru (JSON + `Set-Cookie` access baru; refresh cookie TIDAK
+di-set ulang — refresh tidak rotasi).
 
 ### `POST /api/auth/logout`
-Revoke refresh token saat ini (`sessions.revoked_at`).
+Revoke refresh token saat ini (body ATAU cookie) + `Set-Cookie`
+Max-Age=0 untuk kedua cookie. Tanpa token pun tetap 200.
+
+### `GET /api/auth/me`
+Siapa yang login (Bearer ATAU cookie). Response:
+`{"id":"...","email":"...","role":"free"}`. Tanpa sesi -> 401.
 
 ### `POST /api/auth/migrate-guest`
-Pindahkan history tamu ke akun yang login. Header:
-`Authorization: Bearer <jwt>` + `X-Device-Id: <device_id yang sama
-dengan saat jadi tamu>`. Backend memindahkan conversation yang
+Pindahkan history tamu ke akun yang login. Auth: `Authorization:
+Bearer <jwt>` ATAU cookie `aisenpai_access` + `X-Device-Id:
+<device_id yang sama dengan saat jadi tamu>`. Backend memindahkan conversation yang
 `guest_device_id` cocok (dan `user_id IS NULL`) ke `user_id` itu:
 `UPDATE conversations SET user_id=?, guest_device_id=NULL,
 guest_ip_hash=NULL WHERE guest_device_id=? AND user_id IS NULL`.
@@ -171,6 +201,16 @@ status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
   /api/admin/cookies/:id/test-chat` — uji chat penuh via browser
   (body `{prompt?}`, maks 60 dtk; respons `{ok, first_token_ms,
   snippet, detail}`).
+  Auto-rotasi + pengingat expiry (8 Des ~08:30 WIB, lokal saja,
+  §16 docs/06): respons cookie (daftar + detail) kini membawa
+  `expires_soon: boolean` (sisa umur < 6 jam) dan
+  `last_rotation_names: string[]` (nama cookie yang terakhir
+  dirotasi). Rotasi `Set-Cookie` dari respons `GET /api/session`
+  (HTTP 200) di-merge otomatis ke header tersimpan (uji sesi /
+  refresh sesi juga menerapkan rotasi yang sama). Audit log sistem
+  baru (actor `null`): `cookie.expiry_soon` (sekali saat pertama
+  masuk jendela <6 jam) dan `cookie.dead` (sekali saat transisi ke
+  mati).
 
 ## 8. Yang belum masuk kontrak (fase 2)
 

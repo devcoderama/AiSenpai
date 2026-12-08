@@ -533,7 +533,12 @@ Modul 10 Fase 2 (client native).
     `ChatRoom.CmgrOnSF.css` memuat kedua aturan fix).
 17. ✅ Modul 10 Fase 2 — Client Native Chromium/CDP + probe sisa token
     (8 Des ~07:30 WIB, desain di `docs/06-native-upstream.md` §15;
-    BELUM di-push, BELUM deploy — verifikasi lokal saja): client
+    DI-PUSH 8 Des ~07:45 WIB, commit `2311dcba`, deployment admin
+    `dpl_2H9Nx9mE` READY, `/masuk` + `/cookie` live 200; backend VPS
+    DEPLOY LIVE 8 Des ~07:49 WIB (binary 2311dcb, ADMIN_BASE_URL kini
+    di env); run installer ke-2 8 Des ~07:54 WIB: Chrome/Chromium
+    ternyata sudah ada di VPS (dilewati), service PID 2297897,
+    healthz 200 — siap tes dashboard): client
     native `services/native/browser.rs` (chromiumoxide 0.9.1, satu
     browser per request demi isolasi cookie antar user; injeksi cookie
     via `Network.setCookie` untuk `.muse.ai`/`muse.ai`, secure, path
@@ -551,8 +556,9 @@ Modul 10 Fase 2 (client native).
     chat berikut) + `services/native/token_probe.rs` (probe Server
     Action RSC: `POST https://muse.ai/` + header `next-action` +
     `x-deployment-id` — keduanya RAPUH, bisa berubah tiap deploy
-    muse.ai — + referer generik `/thread/new` TANPA state tree,
-    belum terbukti live; parse baris `1:{subscription...}`; habis
+    muse.ai — + referer generik `/thread/new` TANPA state tree —
+    TERBUKTI live 8 Des ~07:56 WIB (FREE, 87% dipakai, SUFFICIENT,
+    reset 8 Des 13.30, topup 40 jt 0% used); parse baris `1:{subscription...}`; habis
     bila `quotaStatus != SUFFICIENT` atau `percentUsed >= 100`;
     bentuk tak dikenal → `Unknown`, tidak pernah gagalkan chat /
     tandai cookie mati / naikkan `expires_at`) + endpoint admin baru
@@ -582,6 +588,123 @@ Modul 10 Fase 2 (client native).
     Rams di DB produksi): chat native live, probe token live (apakah
     action bekerja tanpa state tree?), uji `test-chat` live, lalu
     Fase 3 (paralel terbatas) / Fase 4 (cutover).
+
+18. ✅ Modul 10 — Auto-rotasi cookie + pengingat expiry (8 Des
+    ~08:00–08:30 WIB, lokal saja, BELUM di-push/deploy):
+    Keputusan Rams 8 Des 07:58 WIB: BALIKKAN aturan "header atomik,
+    tanpa auto-merge" (§6.4 docs/06) — backend kini BOLEH mengikuti
+    rotasi `Set-Cookie` dari respons `GET /api/session` (pola
+    `renew_session_http` muse2api; riset kode muse2api terbaru 8 Des
+    08:03 WIB: TIDAK ADA endpoint `/refresh` terpisah — renewal-nya
+    ya `/api/session` itu sendiri).
+    Implementasi (`backend/src/services/native/rotation.rs`, baru;
+    `health.rs`, `admin.rs`, `models/cookies.rs`, `models/mod.rs`,
+    migrasi `0003_cookie_rotation.sql` —
+    `upstream_cookies.expiry_warned_at` +
+    `last_rotation_names TEXT[]`): parse `Set-Cookie`
+    (`Expires`/HTTP-date, `Max-Age` menang atas `Expires`, hapus
+    eksplisit bila value kosong + expiry lampau/`Max-Age <= 0`),
+    merge (ganti nama sama, tambah nama baru, nama lain utuh),
+    enkripsi ulang `COOKIE_ENC_KEY`, simpan. Panen SEBELUM menilai
+    status workspace: merge untuk SEMUA respons HTTP 200 (200
+    non-"assigned" pun rotasinya disimpan); respons non-2xx (401/403)
+    TIDAK PERNAH di-merge (bisa membawa `Set-Cookie` penghapus yang
+    merusak header tersimpan). Throttle: cookie `active` yang baru
+    di-renew <10 menit lalu tidak di-renew lagi (jam =
+    `rotation_noted_at`). `expires_at` HANYA digeser oleh expiry
+    `hatch_vml` yang lebih lambat — expiry `hatch_gw` (+1 tahun)
+    TIDAK menggelembungkan estimasi umur; nilai +48j/+30h/+1th adalah
+    atribut `Expires` dari server, bukan konstanta hardcode. Log/audit
+    hanya nama cookie + delta expiry, tanpa nilai cookie. Dipakai dari
+    health check tiap 15 menit + endpoint uji sesi/refresh sesi.
+    Pengingat expiry: flag `expires_soon` (sisa umur <6 jam — dihitung
+    SQL di `COOKIE_COLS` + backend `rotation.rs`; desain awal §10
+    memakai 12 jam, diubah 6 jam), lencana kuning
+    (`badge-rate_limited`) di daftar + detail dashboard admin (ID+EN),
+    audit log `cookie.expiry_soon` sekali saat pertama masuk jendela
+    <6 jam (dijaga `expiry_warned_at`) + `cookie.dead` sekali saat
+    transisi ke mati — tanpa kanal notifikasi baru (follow-up opsional:
+    Telegram/email bila Rams mau).
+    Verifikasi lokal: `cargo check` 0 error (16 warning lama);
+    `cargo test` 49/49 lolos (37 lama + 12 unit rotasi baru +
+    `native_e2e_mock` diperluas ke 7 cookie dummy: A rotasi gw —
+    header berubah, `expires_at` tetap; D rotasi vml ber-Expires
+    2027-01-01 — `expires_at` geser ke tanggal itu; E <6 jam — flag +
+    tepat 1 audit `expiry_soon`; F 401 — `dead` + tepat 1 audit
+    `cookie.dead` + `Set-Cookie` dari 401 TIDAK di-merge; G 200
+    non-"assigned" — `blocked` tapi rotasi tetap disimpan; siklus
+    health check ke-2 tidak menambah audit); admin-web `npm run
+    check` 0 + `npm run build` lolos.
+    Yang BELUM: deploy VPS + bukti live Q3 — `expires_at` cookie
+    muse1 harus geser maju dari 10 Des 07.01 bila server memberi vml
+    baru; bila tidak geser, laporkan apa adanya (di akun itu
+    `/api/session` tidak memperpanjang vml).
+    Tambahan 8 Des ~08:15 WIB — fingerprint header diseragamkan
+    (`backend/src/services/native/browser_headers.rs`, baru):
+    semua panggilan HTTP langsung → muse.ai (probe sesi + wake,
+    probe token RSC) memakai satu pembangun `browser_headers()` —
+    Brave di macOS dari tangkapan Rams (UA Chrome 155 Mac,
+    `sec-ch-ua` Brave v155, `sec-ch-ua-platform "macOS"`,
+    `accept-language en-US,en;q=0.9`, `sec-fetch-*`, `sec-gpc 1`,
+    `priority u=1, i`). Sebelumnya probe sesi memakai UA Chrome 135
+    Linux + sebagian header saja, probe token `accept-language
+    q=0.8`. Header spesifik per endpoint (`Accept`,
+    `Content-Type`, `Origin`, `Referer`, `Cookie`, `next-action`,
+    `x-deployment-id`) tetap per endpoint; tanpa `Authorization`,
+    tanpa `x-device-id`; alur CDP/browser tidak disentuh.
+    Verifikasi: `cargo test` 51/51 (49 + 2 unit test header baru;
+    mock e2e kini mengasersi UA Brave/macOS benar-benar terkirim di
+    kedua probe).
+
+19. ✅ Cookie auth (dual auth) (8 Des ~08:20–08:50 WIB, lokal saja,
+    BELUM di-push/deploy): keputusan Rams 8 Des 08:18 WIB ("Gas,
+    bangun cookie auth") — sesi login AiSenpai tidak lagi hanya
+    Bearer JWT di localStorage; backend menerima access JWT dari
+    header `Authorization: Bearer` (didahulukan) ATAU cookie HttpOnly
+    `aisenpai_access`, refresh dari body ATAU cookie
+    `aisenpai_refresh`.
+    Implementasi (`backend/src/middleware/cookies.rs`, baru;
+    `middleware/auth.rs`, `routes/auth.rs`, `routes/oauth.rs`,
+    `routes/chat.rs`, `config.rs`, `main.rs`): cookie
+    `aisenpai_access` (Max-Age 900) + `aisenpai_refresh` (Max-Age
+    2592000), atribut HttpOnly + Secure + SameSite=Lax + Path=/,
+    Domain dari env COOKIE_DOMAIN (kosong = host-only untuk dev;
+    produksi `.app-premium.my.id`, ditulis installer). `email/finish`
+    + OAuth target=web menyetel kedua cookie (JSON tetap mengembalikan
+    token — admin cross-site butuh itu); `refresh` menyetel ulang
+    access cookie saja (refresh tidak rotasi, Max-Age tidak
+    diperpanjang); `logout` revoke + clear cookie Max-Age=0 (tetap 200
+    tanpa token). Endpoint baru `GET /api/auth/me` (dipakai callback
+    web + pemulihan sesi). CSRF: mutasi (POST/PUT/PATCH/DELETE) via
+    cookie WAJIB Origin/Referer di allowlist CORS
+    (`config::is_allowed_origin` — satu sumber kebenaran, dipakai CORS
+    + CSRF); GET read-only tidak perlu; Bearer tidak kena cek ini.
+    CORS kini `allow_credentials(true)` (origin eksplisit, bukan `*`).
+    OAuth target=web: cookie + redirect TANPA token di fragment;
+    target=admin: tetap fragment, tidak berubah. Web client
+    (`web/src/lib/api.ts` + callback): semua fetch
+    `credentials: 'include'`, tanpa header Authorization, tanpa simpan
+    token baru di localStorage; token legacy dibersihkan saat login;
+    callback verifikasi via `/api/auth/me`; `isLoggedIn` dari info
+    user tersimpan (server tetap sumber kebenaran — 401 membersihkan).
+    Admin dashboard TIDAK DIUBAH (tetap Bearer + localStorage —
+    cross-site Vercel tidak bisa pakai cookie); API key `sk-aisenpai`
+    tetap header saja (/v1/*); skema DB tidak berubah.
+    Verifikasi lokal: `cargo check` 0 error (16 warning lama);
+    `cargo test` 57/57 (51 + 6 unit test cookie baru); web `npm run
+    check` 0 + `npm run build` lolos; admin-web `npm run check` 0
+    (tanpa perubahan); `bash -n deploy/install-vps.sh` OK; e2e server
+    beneran 30/30 lolos (Postgres sementara + SMTP dummy + upstream
+    dummy — login -> Set-Cookie benar, /api/usage + /me via cookie,
+    Bearer tetap jalan, chat via cookie + Origin sendiri 200, Origin
+    asing 403, Bearer tanpa Origin 200, refresh/logout via cookie,
+    preflight credentials: true).
+    Yang BELUM: deploy VPS — cookie cross-subdomain produksi
+    (`Domain=.app-premium.my.id`) baru terbukti sesudah deploy;
+    localhost tidak membuktikannya. Satu catatan dari e2e: CSRF check
+    di `resolve_caller` awalnya berlaku juga untuk GET (mis. /usage
+    via cookie tanpa Origin -> 403); diperbaiki — hanya mutasi (chat
+    POST, delete conversation) yang dicek, GET read-only tidak.
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

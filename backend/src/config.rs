@@ -77,6 +77,23 @@ impl Default for UpstreamMode {
     }
 }
 
+/// Origin yang diizinkan — SATU sumber kebenaran untuk CORS (main.rs)
+/// dan cek CSRF cookie auth (middleware/cookies.rs). Daftar ini sama
+/// dengan predikat CORS lama; jangan ubah satu tanpa yang lain.
+/// Selain domain yang didaftar, semua origin *.vercel.app diizinkan
+/// (URL deployment Vercel punya sufiks acak per deployment).
+pub fn is_allowed_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "https://app-premium.my.id"
+            | "https://chat.app-premium.my.id"
+            | "http://localhost:5173"
+            | "http://127.0.0.1:5173"
+            | "http://localhost:5174"
+            | "http://127.0.0.1:5174"
+    ) || origin.ends_with(".vercel.app")
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
@@ -134,6 +151,12 @@ pub struct Config {
     pub oauth: OAuthConfig,
     /// Kredensial Tokopay (opsional — lihat TokopayConfig).
     pub tokopay: TokopayConfig,
+    /// Domain cookie sesi login (cookie auth, dual auth).
+    /// None = host-only (dev localhost jalan); Some(".app-premium.my.id")
+    /// = cookie dibagi antar-subdomain web + API di produksi.
+    /// Diisi lewat env COOKIE_DOMAIN; titik di depan ditambahkan otomatis
+    /// bila belum ada.
+    pub cookie_domain: Option<String>,
 }
 
 impl Config {
@@ -203,6 +226,20 @@ impl Config {
             .unwrap_or_else(|_| "https://muse.ai/api/hatch/vm/wake".to_string());
         let muse_token_probe_url = std::env::var("MUSE_TOKEN_PROBE_URL").ok();
         let muse2api_key = std::env::var("MUSE2API_KEY").ok();
+        // Cookie auth (dual auth): domain cookie sesi login.
+        // Kosong = host-only (dev localhost). Produksi: .app-premium.my.id
+        // (ditulis installer ke backend.env).
+        let cookie_domain = std::env::var("COOKIE_DOMAIN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                if v.starts_with('.') {
+                    v
+                } else {
+                    format!(".{v}")
+                }
+            });
         if upstream_mode == UpstreamMode::Muse2Api && muse2api_key.is_none() {
             return Err(
                 "MUSE2API_KEY belum diisi — chat tidak bisa jalan tanpa key upstream \
@@ -280,6 +317,7 @@ impl Config {
             muse_token_probe_url,
             oauth,
             tokopay,
+            cookie_domain,
         })
     }
 }

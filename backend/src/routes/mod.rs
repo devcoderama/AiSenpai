@@ -57,6 +57,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/auth/email/finish", post(auth::email_finish))
         .route("/api/auth/refresh", post(auth::refresh))
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/me", get(auth::me))
         .route("/api/auth/migrate-guest", post(auth::migrate_guest))
         .route("/api/keys", post(keys::create_key).get(keys::list_keys))
         .route("/api/keys/{id}", axum::routing::delete(keys::revoke_key))
