@@ -41,6 +41,9 @@ pub struct UpstreamCookie {
     pub token_percent_used: Option<i32>,
     pub token_status: Option<String>,
     pub token_checked_at: Option<DateTime<Utc>>,
+    /// Label upstream dari probe terakhir (migrasi 0009): mis.
+    /// "0% used (1B tokens left)" / nama tier.
+    pub token_label: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Dihitung SQL: expires_at < sekarang + 6 jam (§16). Bukan kolom
@@ -103,7 +106,7 @@ const COOKIE_COLS: &str = "id, label, is_guest, cookie_names, status::text AS st
     expires_at, last_checked_at, last_used_at, use_count, rotation_noted_at, \
     last_rotation_names, expiry_warned_at, \
     (expires_at IS NOT NULL AND expires_at < now() + interval '6 hours') AS expires_soon, \
-    last_error, token_percent_used, token_status, token_checked_at, created_at, updated_at";
+    last_error, token_percent_used, token_status, token_checked_at, token_label, created_at, updated_at";
 
 pub async fn create_cookie(
     pool: &PgPool,
@@ -544,7 +547,10 @@ pub async fn list_cookie_pinned_users(
 // ============================================================================
 
 /// Simpan hasil probe token RSC ke kolom `upstream_cookies`
-/// (token_percent_used / token_status / token_checked_at = sekarang).
+/// (token_percent_used / token_status / token_checked_at = sekarang,
+/// token_label = label upstream). `label`: topup_row_label (fallback
+/// nama tier) atau None bila probe tidak memberi label — bila None,
+/// label lama DIBIARKAN (jangan timpa label bagus dengan kosong).
 /// `percent_used`: Some(0..=100) atau None bila probe tidak memberi
 /// angka yang bisa dihitung. `status`: 'sufficient' | 'exhausted' |
 /// 'unknown' (mapping yang sama dengan `get_cookie_usage`).
@@ -555,14 +561,17 @@ pub async fn update_cookie_token_status(
     id: Uuid,
     percent_used: Option<i32>,
     status: &str,
+    label: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE upstream_cookies SET token_percent_used = $2, token_status = $3, \
-         token_checked_at = now() WHERE id = $1",
+         token_checked_at = now(), \
+         token_label = COALESCE($4, token_label) WHERE id = $1",
     )
     .bind(id)
     .bind(percent_used)
     .bind(status)
+    .bind(label)
     .execute(pool)
     .await?;
     Ok(())

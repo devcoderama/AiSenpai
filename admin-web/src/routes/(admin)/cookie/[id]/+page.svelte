@@ -312,6 +312,9 @@
 							{:else}
 								—
 							{/if}
+							{#if cookie.token_label}
+								<br /><span class="muted" style="font-size: 0.85rem;">{cookie.token_label}</span>
+							{/if}
 						</td>
 					</tr>
 					<tr>

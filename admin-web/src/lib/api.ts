@@ -287,6 +287,8 @@ export interface UpstreamCookie {
 	token_percent_used: number | null;
 	token_status: 'sufficient' | 'exhausted' | 'unknown' | null;
 	token_checked_at: string | null;
+	/** Label upstream dari probe terakhir (migrasi 0009), mis. "0% used (1B tokens left)". */
+	token_label: string | null;
 }
 
 export interface CookieAssignment {

@@ -585,6 +585,9 @@ CREATE TABLE IF NOT EXISTS upstream_cookies (
   token_percent_used      INT,
   token_status            TEXT,
   token_checked_at        TIMESTAMPTZ,
+  -- Label upstream dari probe (migrasi 0009, 8 Des 2026): mis.
+  -- "0% used (1B tokens left)" / nama tier — tampil di daftar cookie.
+  token_label             TEXT,
   created_by              UUID REFERENCES users (id) ON DELETE SET NULL,
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()

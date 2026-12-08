@@ -1264,22 +1264,31 @@ async fn cookie_allocation_zero_user_and_guest_fallback() {
         assert_eq!(fb4, None, "set + tamu sudah dicoba -> None");
 
         // (B) Status token: simpan + baca kembali lewat get_cookie.
-        cookies::update_cookie_token_status(&pg.pool, a, Some(87), "sufficient")
+        cookies::update_cookie_token_status(&pg.pool, a, Some(87), "sufficient", Some("0% used (1B tokens left)"))
             .await
             .expect("simpan status token A");
         let row_a = cookies::get_cookie(&pg.pool, a).await.expect("cookie A ada");
         assert_eq!(row_a.token_percent_used, Some(87));
         assert_eq!(row_a.token_status.as_deref(), Some("sufficient"));
+        assert_eq!(
+            row_a.token_label.as_deref(),
+            Some("0% used (1B tokens left)")
+        );
         assert!(
             row_a.token_checked_at.is_some(),
             "token_checked_at harus terisi"
         );
-        cookies::update_cookie_token_status(&pg.pool, a, None, "unknown")
+        // Label None = label lama dipertahankan, bukan ditimpa kosong.
+        cookies::update_cookie_token_status(&pg.pool, a, None, "unknown", None)
             .await
             .expect("simpan status unknown A");
         let row_a2 = cookies::get_cookie(&pg.pool, a).await.expect("cookie A ada");
         assert_eq!(row_a2.token_percent_used, None);
         assert_eq!(row_a2.token_status.as_deref(), Some("unknown"));
+        assert_eq!(
+            row_a2.token_label.as_deref(),
+            Some("0% used (1B tokens left)")
+        );
 
         // (C) Jejak pemakaian: upsert chat_count + gabungan login_users.
         cookies::record_cookie_user_usage(&pg.pool, a, u_free)

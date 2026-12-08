@@ -233,6 +233,9 @@
 								{:else}
 									—
 								{/if}
+								{#if c.token_label}
+									<br /><span class="muted" style="font-size: 0.8rem;">{c.token_label}</span>
+								{/if}
 								{#if c.token_checked_at}
 									<br /><span class="muted" style="font-size: 0.8rem;"
 										>{formatDate(c.token_checked_at)}</span

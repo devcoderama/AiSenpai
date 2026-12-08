@@ -624,6 +624,19 @@ fn token_percent_and_status(balance: &TokenBalance) -> (Option<i32>, &'static st
     (percent, status)
 }
 
+/// Label upstream dari hasil probe mentah untuk disimpan ke
+/// `upstream_cookies.token_label` (migrasi 0009): label baris topup
+/// dulu (mis. "0% used (1B tokens left)"), fallback nama tier, lalu
+/// jenis subscription. None bila semuanya kosong.
+fn token_label(balance: &TokenBalance) -> Option<String> {
+    [balance.topup_row_label.as_deref(), balance.tier_name.as_deref(), balance.subscription_type.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// GET /api/admin/cookies/{id}/usage — cek sisa token/kuota upstream
 /// cookie ini (probe Server Action muse.ai, §15 desain).
 /// Respons berisi angka MENTAH apa adanya (topupBalance/topupTotal +
@@ -661,8 +674,14 @@ pub async fn get_cookie_usage(
     )
     .await;
     let (percent, token_status) = token_percent_and_status(&balance);
-    if let Err(e) =
-        cookies::update_cookie_token_status(&state.pool, id, percent, token_status).await
+    if let Err(e) = cookies::update_cookie_token_status(
+        &state.pool,
+        id,
+        percent,
+        token_status,
+        token_label(&balance).as_deref(),
+    )
+    .await
     {
         tracing::warn!("usage: gagal menyimpan status token cookie {id}: {e}");
     }
@@ -699,32 +718,37 @@ pub async fn refresh_all_cookie_usage(
     let mut results = Vec::with_capacity(total);
     let client = reqwest::Client::new();
     for cookie in &list {
-        let (percent, token_status): (Option<i32>, &str) =
+        let balance_opt: Option<TokenBalance> =
             match cookies::get_cookie_ciphertext(&state.pool, cookie.id).await {
                 Some((ciphertext, nonce)) => {
                     match cookie_crypto::decrypt(&key, &nonce, &ciphertext)
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())
                     {
-                        Some(header) => {
-                            let balance = check_token_balance(
+                        Some(header) => Some(
+                            check_token_balance(
                                 &client,
                                 state.config.muse_token_probe_url.as_deref(),
                                 &header,
                             )
-                            .await;
-                            token_percent_and_status(&balance)
-                        }
-                        None => (None, "unknown"),
+                            .await,
+                        ),
+                        None => None,
                     }
                 }
-                None => (None, "unknown"),
+                None => None,
             };
+        let (percent, token_status): (Option<i32>, &str) = match &balance_opt {
+            Some(balance) => token_percent_and_status(balance),
+            None => (None, "unknown"),
+        };
+        let label = balance_opt.as_ref().and_then(token_label);
         if let Err(e) = cookies::update_cookie_token_status(
             &state.pool,
             cookie.id,
             percent,
             token_status,
+            label.as_deref(),
         )
         .await
         {
@@ -742,6 +766,7 @@ pub async fn refresh_all_cookie_usage(
             "cookie_id": cookie.id,
             "label": cookie.label,
             "status": token_status,
+            "token_label": label,
         }));
     }
     Ok(Json(json!({
