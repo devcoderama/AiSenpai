@@ -34,6 +34,10 @@ ENV_FILE="$ENV_DIR/backend.env"
 # atau memilih port kosong pertama dari daftar kandidat — supaya
 # tidak bentrok dengan proyek lain di VPS ini.
 DOMAIN_API="${DOMAIN_API:-aisenpai2api.app-premium.my.id}"
+# Host KHUSUS API key (OpenAI-compatible /v1) untuk agent/router —
+# 8 Des 2026: router.app-premium.my.id, backend yang sama dengan API
+# utama (proxy ke 127.0.0.1:$API_PORT juga). Host lama tetap jalan.
+DOMAIN_ROUTER="${DOMAIN_ROUTER:-router.app-premium.my.id}"
 APP_BASE_URL="https://app-premium.my.id"
 
 say() { echo "[aisenpai] $*"; }
@@ -373,6 +377,91 @@ EOF
     fi
   else
     say "nginx tidak terdeteksi — vhost dilewati (atur manual: proxy ke 127.0.0.1:$API_PORT)."
+  fi
+fi
+
+# --- 9b. Vhost nginx + HTTPS untuk host router API key (/v1) --------------
+# Pola sama persis dengan §9 (vhost API utama), hanya beda domain +
+# nama file/marker. Backend-nya SAMA (proxy ke 127.0.0.1:$API_PORT) —
+# yang pisah hanya URL-nya, supaya agent/router (9Router, OpenCode,
+# Hermes) mengarah ke router.app-premium.my.id/v1. Host API lama
+# tetap jalan; tidak ada yang dimatikan di sini.
+if [ -n "$DOMAIN_ROUTER" ] && [ "$DOMAIN_ROUTER" != "$DOMAIN_API" ]; then
+  if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ]; then
+    if grep -qs "aisenpai-router-v1" /etc/nginx/sites-available/aisenpai-router 2>/dev/null; then
+      say "Vhost $DOMAIN_ROUTER (v1) sudah ada — dilewati."
+    else
+      mkdir -p /var/www/html
+      cat > /etc/nginx/sites-available/aisenpai-router <<EOF
+# aisenpai-router-v1
+server {
+    listen 80;
+    server_name $DOMAIN_ROUTER;
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:$API_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        # SSE streaming chat bisa lama.
+        proxy_read_timeout 300s;
+    }
+}
+EOF
+      ln -sf /etc/nginx/sites-available/aisenpai-router /etc/nginx/sites-enabled/aisenpai-router
+      nginx -t && systemctl reload nginx
+      say "Vhost nginx (v1) untuk $DOMAIN_ROUTER ditulis & nginx dimuat ulang."
+    fi
+    if [ ! -d "/etc/letsencrypt/live/$DOMAIN_ROUTER" ]; then
+      say "Menerbitkan sertifikat HTTPS untuk $DOMAIN_ROUTER (Let's Encrypt)…"
+      if ! command -v certbot >/dev/null 2>&1; then
+        apt-get update -qq >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot >/dev/null 2>&1 || true
+      fi
+      if command -v certbot >/dev/null 2>&1; then
+        certbot certonly --webroot -w /var/www/html -d "$DOMAIN_ROUTER" --non-interactive --agree-tos --register-unsafely-without-email \
+          || say "PERINGATAN: penerbitan sertifikat gagal (DNS belum mengarah ke VPS ini?). Jalankan ulang installer setelah DNS aktif."
+      else
+        say "PERINGATAN: certbot tidak tersedia — HTTPS untuk $DOMAIN_ROUTER belum aktif."
+      fi
+    fi
+    if [ -d "/etc/letsencrypt/live/$DOMAIN_ROUTER" ]; then
+      if grep -qs "aisenpai-router-v1" /etc/nginx/sites-available/aisenpai-router-ssl 2>/dev/null; then
+        say "Vhost HTTPS $DOMAIN_ROUTER (v1) sudah ada — dilewati."
+      else
+        cat > /etc/nginx/sites-available/aisenpai-router-ssl <<EOF
+# aisenpai-router-v1
+server {
+    listen 443 ssl;
+    server_name $DOMAIN_ROUTER;
+    ssl_certificate /etc/letsencrypt/live/$DOMAIN_ROUTER/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN_ROUTER/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:$API_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+    }
+}
+EOF
+        ln -sf /etc/nginx/sites-available/aisenpai-router-ssl /etc/nginx/sites-enabled/aisenpai-router-ssl
+        nginx -t && systemctl reload nginx
+        say "Vhost HTTPS (v1) untuk $DOMAIN_ROUTER ditulis & nginx dimuat ulang."
+      fi
+    fi
+  else
+    say "nginx tidak terdeteksi — vhost router dilewati (atur manual: proxy ke 127.0.0.1:$API_PORT)."
   fi
 fi
 

@@ -281,6 +281,19 @@ pub async fn find_model(pool: &PgPool, slug: &str) -> Result<Option<ModelRow>, s
     .await
 }
 
+/// Cari SATU model lengkap (untuk GET /v1/models/{id}) — bentuk sama
+/// seperti item `list_models`. Dipakai router/client yang mem-probe
+/// satu model sebelum chat.
+pub async fn find_model_full(pool: &PgPool, slug: &str) -> Result<Option<Model>, sqlx::Error> {
+    sqlx::query_as::<_, Model>(
+        "SELECT slug, display_name, provider, status::text AS status, sort_order \
+         FROM models WHERE slug = $1",
+    )
+    .bind(slug)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Satu conversation (tanpa pesan).
 #[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
 pub struct Conversation {

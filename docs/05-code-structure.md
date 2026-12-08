@@ -1149,7 +1149,40 @@ Modul 10 Fase 2 (client native).
     Mock mode "refused" + kasus e2e 6; `cargo test` 83/83,
     `cargo check` 0/0. Hanya `media_intent.rs` +
     `muse2api_media.rs` + docs/03 + butir ini yang berubah;
-    BELUM di-push.
+    DI-PUSH 8 Des ~12:15 WIB (commit `2a86a63b`), DEPLOY LIVE
+    ~12:16 WIB (PID 2308237); pesan jujur terverifikasi live
+    ~12:17 WIB (curl video: 14 media_progress, balasan baru).
+29. **Docs API + host router (8 Des ~12:32 WIB, go-ahead Rams "Gas
+    bangun" + "buat url yang pake api key nya pisah jadi
+    router.app-premium.my.id").** API OpenAI-compatible SUDAH ada
+    sejak Modul 5 (`GET /v1/models`, `POST /v1/chat/completions`,
+    key `sk-aisenpai-...`, streaming SSE) — terverifikasi live
+    (`/v1/models` 200, `/v1/chat/completions` tanpa key 401
+    `{"error":{"code":"unauthorized"}}`). Baru di tahap ini:
+    (a) `GET /v1/models/{id}` (handler `openai::get_model` +
+    `models::find_model_full`, route di `routes/mod.rs`);
+    (b) halaman docs publik `web/src/routes/docs/api/+page.svelte`
+    (`/docs/api`, Bahasa Indonesia + contoh kode: base URL, buat
+    key di Pengaturan → Kelola akses, curl, Python SDK OpenAI,
+    9Router, OpenCode `opencode.json` terverifikasi dari docs
+    provider lain + `/connect`, tabel error, batasan);
+    (c) link "API" di footer chat + "Lihat dokumentasi API →" di
+    Pengaturan → Kelola akses; (d) host KHUSUS API key
+    `router.app-premium.my.id` — installer §9b (env
+    `DOMAIN_ROUTER`, default router.app-premium.my.id) membuat
+    vhost nginx + sertifikat Let's Encrypt dengan pola sama
+    seperti vhost API utama; backend SAMA (proxy ke
+    127.0.0.1:$API_PORT), host lama
+    `aisenpai2api.app-premium.my.id/v1` tetap jalan. **Batasan
+    jujur (ditulis di halaman docs + docs/03 §5): TANPA
+    tool/function calling** — request berisi `tools` diterima
+    tapi diabaikan, model hanya membalas teks; OpenCode =
+    chat/tanya-jawab saja, BUKAN agen coding (upstream UI web
+    muse.ai tidak punya jalur function call). `cargo check` 0/0,
+    `cargo test` 83/83; web `npm run check` 0/0 + build lolos.
+    BELUM di-push/di-deploy — butuh installer VPS (vhost router
+    + sertifikat; DNS `router.app-premium.my.id` harus mengarah
+    ke VPS dulu, certbot gagal bila belum).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

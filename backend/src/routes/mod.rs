@@ -50,6 +50,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/models", get(openai::list_models))
         .route("/v1/models", get(openai::list_models))
+        .route("/v1/models/{id}", get(openai::get_model))
         .route("/api/auth/google", get(oauth::google_start))
         .route("/api/auth/google/callback", get(oauth::google_callback))
         .route("/api/auth/github", get(oauth::github_start))

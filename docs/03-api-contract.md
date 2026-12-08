@@ -316,6 +316,13 @@ ditampilkan dengan status itu (client tidak boleh mengirimnya).
 ## 5. OpenAI-compatible (API key) — `/v1/*`
 
 > ✅ TERIMPLEMENTASI (Modul 5, 8 Des 01:23 WIB, dites live lawan upstream dummy).
+> **Host khusus agent (8 Des 2026): `https://router.app-premium.my.id/v1`** — vhost
+> nginx + sertifikat Let's Encrypt dibuat installer (§9b); backend yang sama
+> dengan API utama. Host lama `https://aisenpai2api.app-premium.my.id/v1` tetap
+> jalan. Halaman docs publik: `https://app-premium.my.id/docs/api`.
+> **Batasan: TANPA tool/function calling** — request berisi `tools` diterima
+> tapi tools diabaikan, model hanya membalas teks (OpenCode = chat saja,
+> bukan agen coding).
 
 ### `POST /v1/chat/completions`
 Request persis OpenAI:
@@ -328,6 +335,12 @@ tulis di docs bahwa ini estimasi). Streaming: SSE seperti OpenAI.
 
 ### `GET /v1/models`
 Sama seperti §3 (format OpenAI: `{"object":"list","data":[...]}`).
+
+### `GET /v1/models/{id}`
+Satu model, bentuk sama seperti item list (8 Des 2026 — untuk router/client
+yang mem-probe satu model, mis. 9Router saat import provider). Model
+`coming_soon` tetap dikembalikan dengan statusnya; tidak boleh dikirim ke
+`/v1/chat/completions`.
 
 ## 6. Pembayaran (Tokopay) — `/api/payments/*` (login)
 

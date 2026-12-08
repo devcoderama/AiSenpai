@@ -787,7 +787,7 @@
 		</form>
 		<p class="footer">
 			{$dict.chat.footerAgree}
-			<a href="/ketentuan">{$dict.chat.footerTerms}</a> · <a href="/privasi">{$dict.chat.footerPrivacy}</a>
+			<a href="/ketentuan">{$dict.chat.footerTerms}</a> · <a href="/privasi">{$dict.chat.footerPrivacy}</a> · <a href="/docs/api">API</a>
 			· {$dict.chat.tokenNote}
 		</p>
 	</div>

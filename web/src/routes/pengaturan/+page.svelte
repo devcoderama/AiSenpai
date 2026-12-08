@@ -403,6 +403,7 @@
 			{#if section === 'akses'}
 				<h2>{$dict.settings.apiKeys}</h2>
 				<p class="muted small">{$dict.settings.apiKeysDesc}</p>
+				<p class="muted small"><a href="/docs/api">Lihat dokumentasi API →</a></p>
 
 				{#if createdKey}
 					<div class="success">

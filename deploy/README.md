@@ -73,6 +73,9 @@ Yang dilakukan script (aman diulang untuk update ke versi terbaru):
 8. Vhost nginx `aisenpai2api.app-premium.my.id` + sertifikat Let's Encrypt
    (webroot; **tanpa** redirect paksa HTTP→HTTPS di origin — lihat
    `install-vps.sh` soal Cloudflare Flexible).
+8b. Vhost nginx `router.app-premium.my.id` + sertifikat Let's Encrypt —
+   host KHUSUS API key OpenAI-compatible (`/v1/*`) untuk agent/router
+   (9Router, OpenCode, Hermes); backend yang sama, host API lama tetap jalan.
 9. Cek `/healthz` dan laporkan status.
 
 Lampiran chat (foto/video/file) disimpan di disk VPS
@@ -109,6 +112,9 @@ Jalankan ulang installer yang sama — ia `fetch + reset --hard` ke
 
 - `aisenpai2api.app-premium.my.id` → A record ke IP VPS (sebelum
   sertifikat HTTPS bisa terbit).
+- `router.app-premium.my.id` → A record ke IP VPS (host khusus API key
+  `/v1/*`; sertifikat diterbitkan installer §9b — bila DNS belum aktif,
+  certbot gagal dan installer minta jalankan ulang setelah DNS aktif).
 - `app-premium.my.id` → Vercel (web client, §2).
 
 ### Catatan keamanan

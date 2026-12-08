@@ -1,5 +1,6 @@
 // Endpoint gaya OpenAI — dipakai agent lain (Hermes, dll) maupun web kita.
 //   GET  /v1/models           (Modul 1, publik)
+//   GET  /v1/models/{id}      (Docs API, 8 Des 2026 — probe satu model)
 //   POST /v1/chat/completions (Modul 5, auth API key sk-aisenpai-...)
 // Perbedaan dengan POST /api/chat:
 // - /v1/* STATELESS: tidak ada conversation_id, tidak ada history yang
@@ -10,7 +11,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::header::HeaderMap;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
@@ -49,6 +50,27 @@ pub async fn list_models(State(state): State<AppState>) -> AppResult<Json<serde_
         })
         .collect();
     Ok(Json(json!({ "object": "list", "data": data })))
+}
+
+/// GET /v1/models/{id} — satu model, bentuk sama seperti item list.
+/// Dipakai router/client yang mem-probe satu model sebelum chat
+/// (mis. 9Router saat import provider). Model `coming_soon` tetap
+/// dikembalikan (dengan statusnya); client tidak boleh mengirimnya
+/// ke /v1/chat/completions.
+pub async fn get_model(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let m = models::find_model_full(&state.pool, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("model {id} tidak ditemukan")))?;
+    Ok(Json(json!({
+        "id": m.slug,
+        "object": "model",
+        "owned_by": m.provider,
+        "display_name": m.display_name,
+        "status": m.status,
+    })))
 }
 
 // ---------------------------------------------------------------------------
