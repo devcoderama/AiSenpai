@@ -17,14 +17,25 @@
 //      tidak siap (D1): login wall -> sesi mati; "Connecting..." ->
 //      PageNotReady (transien); sisanya -> Timeout. HANYA bukti
 //      eksplisit yang boleh memvonis mati.
+//   3a. verifikasi thread kosong (P2): chat baru yang halamannya
+//      berisi bubble -> navigasi ulang ke /thread/new, tunggu kosong
+//      ~10 dtk, bila tetap berisi -> PageNotReady (jangan kirim).
+//   3b. resolusi thread (D14/P3): id pra-kirim yang bukan lanjutan
+//      thread tersimpan TIDAK dikunci ke conversation.
 //   4. fokus + klik nyata di composer, isi prompt lewat React setter
 //      (cara muse2api), fallback Input.insertText (D7)
 //   5. klik Send via resolver muse2api (tunggu siap s.d. 3 dtk),
-//      fallback Ctrl+Enter lalu Enter via CDP nyata (D7/D8)
+//      fallback Ctrl+Enter lalu Enter via CDP nyata (D7/D8);
+//      verifikasi kirim ~2 dtk sesudah klik: prompt masih di kotak ->
+//      klik ulang sekali, lalu Timeout (P4)
 //   6. polling bubble tiap 60 ms: delta = sufiks baru teks bubble
 //      asisten terakhir; selesai bila tombol Stop hilang + 3 poll tanpa
 //      teks baru, atau teks stabil >= 80 poll — HANYA sesudah token
-//      pertama atau bubble baru (D5: tanpa itu, Done kosong = Timeout)
+//      pertama atau bubble baru (D5: tanpa itu, Done kosong = Timeout).
+//      P1: teks yang sama dengan potret sebelum kirim (base_text)
+//      tanpa bubble non-kosong baru = teks BASI — diabaikan (bukan
+//      token pertama, bukan delta, bukan Done); 40 dtk tanpa teks baru
+//      -> Timeout.
 //   7. deteksi error dari teks/DOM: kuota (regex §1.4), stuck/timeout
 //
 // KEAMANAN: nilai cookie TIDAK PERNAH ditulis ke log — yang dicatat
@@ -132,6 +143,53 @@ pub fn classify_page_body(body_lower: &str) -> PageLoadClass {
     PageLoadClass::Timeout
 }
 
+/// Guard base_text (P1 — port muse2api `base_text`, engine.py:1630):
+/// apakah teks poll ini adalah teks BASI, yaitu sama dengan potret
+/// teks bubble terakhir SEBELUM kirim, tanpa ada bubble non-kosong
+/// baru (cnt tidak naik)? Bila ya, poll ini BUKAN jawaban — diabaikan
+/// sepenuhnya (bukan token pertama, bukan delta, bukan Done).
+/// `base_text` kosong = thread kosong sebelum kirim, semua teks segar.
+/// Perbandingan memakai `cnt` (bukan `total`, seperti muse2api
+/// `cnt <= base_agent`): bubble baru yang masih kosong belum berisi
+/// teks — teks terakhir non-empty tetap teks basi, dan total yang
+/// naik saja tidak boleh membuat teks basi lolos.
+pub fn is_stale_text(text: &str, base_text: &str, cnt: usize, base_cnt: usize) -> bool {
+    !base_text.is_empty() && text == base_text && cnt <= base_cnt
+}
+
+/// Apakah deadline token pertama sudah lewat tanpa token apa pun
+/// (P1: teks basi tidak pernah dihitung sebagai token, jadi deadline
+/// ini yang mengubah "tidak ada jawaban baru" menjadi Timeout —
+/// bukan Done berisi teks basi).
+pub fn first_token_expired(has_token: bool, elapsed: Duration, deadline: Duration) -> bool {
+    !has_token && elapsed > deadline
+}
+
+/// Done-gate (P1 + D5): selesai hanya bila ada token pertama ATAU
+/// bubble baru, DAN poll terakhir bukan teks basi. Tanpa token/bubble
+/// baru, "stabil" hanyalah halaman yang belum mulai; dengan teks basi,
+/// "stabil" hanyalah bubble lama yang tidak berubah.
+pub fn should_finish(
+    has_first_token: bool,
+    has_new_bubble: bool,
+    stale: bool,
+    stop_visible: bool,
+    unchanged_polls: u32,
+) -> bool {
+    if stale || (!has_first_token && !has_new_bubble) {
+        return false;
+    }
+    (!stop_visible && unchanged_polls >= 3) || (stop_visible && unchanged_polls >= 80)
+}
+
+/// Apakah chat baru wajib di-reset ke thread kosong (P2 — muse2api
+/// `reset_thread`, engine.py:772-815)? Hanya untuk conversation
+/// TANPA thread tersimpan yang halamannya berisi bubble: thread
+/// lanjutan memang berisi bubble, jadi tidak di-reset.
+pub fn needs_thread_reset(stored_thread_id: Option<&str>, total_bubbles: usize) -> bool {
+    stored_thread_id.is_none() && total_bubbles > 0
+}
+
 /// Ambil id thread dari URL halaman muse.ai (D14): segmen sesudah
 /// `/thread/`. `/thread/new` (thread belum terbentuk) -> None.
 /// Parsing string sederhana — tanpa crate url (URL di sini selalu
@@ -174,7 +232,12 @@ pub enum BrowserEvent {
     /// client bisa mengunci id thread ke conversation SEBELUM stream
     /// selesai — pesan berikutnya yang datang selagi stream ini masih
     /// jalan tidak membuka thread baru lagi.
-    ThreadResolved(String),
+    /// P3: `pre_send` = id sudah ada di URL SEBELUM prompt dikirim
+    /// (browser mendarat di thread lama akun) — client TIDAK BOLEH
+    /// menguncinya ke conversation baru; `pre_send: false` = id muncul
+    /// SETELAH kirim (thread baru terbentuk — URL berubah dari
+    /// /thread/new) — boleh dikunci.
+    ThreadResolved { id: String, pre_send: bool },
 }
 
 /// Satu gambar yang diunduh dari bubble jawaban asisten (D14).
@@ -1001,6 +1064,62 @@ async fn run_attempt(
         return Ok(finish_page_load_failure(page).await);
     }
 
+    // 3a. Verifikasi thread kosong (P2 — muse2api `reset_thread`,
+    //    engine.py:772-815): chat baru (tanpa thread tersimpan) HARUS
+    //    mulai dari halaman kosong. /thread/new bisa mendarat di
+    //    thread lama akun (redirect / SPA restore) — mengirim prompt
+    //    ke sana berarti prompt masuk ke thread orang lain dan jawaban
+    //    yang dibaca adalah bubble basi thread itu. Bila berisi bubble:
+    //    navigasi paksa ke /thread/new + tunggu total == 0 (~10 dtk).
+    //    Bila tetap berisi bubble -> PageNotReady (transien, JANGAN
+    //    kirim, JANGAN tulis dead) — client fallback ke cookie
+    //    berikutnya. Poll gagal dibaca = fail-open (total 0): guard
+    //    base_text P1 tetap melindungi jawaban.
+    if req.stored_thread_id.is_none() {
+        let total_now = poll_once(&page)
+            .await
+            .map(|s| s.total)
+            .unwrap_or(0);
+        if needs_thread_reset(req.stored_thread_id, total_now) {
+            tracing::warn!(
+                "browser chat: halaman thread baru berisi {total_now} bubble — navigasi ulang ke /thread/new (P2)"
+            );
+            if page.goto(page_url).await.is_err() {
+                return Ok(finish_page_load_failure(page).await);
+            }
+            if wait_ready(&page, Duration::from_secs(30)).await.is_err()
+                || !wait_ws_ready(&page, Duration::from_secs(12)).await
+            {
+                return Ok(finish_page_load_failure(page).await);
+            }
+            let empty_deadline = Instant::now() + Duration::from_secs(10);
+            let mut empty = false;
+            while Instant::now() < empty_deadline {
+                match poll_once(&page).await {
+                    Ok(s) if s.total == 0 => {
+                        empty = true;
+                        break;
+                    }
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+            if !empty {
+                tracing::warn!(
+                    "browser chat: /thread/new tetap berisi bubble sesudah navigasi ulang — PageNotReady, prompt tidak dikirim (P2)"
+                );
+                let _ = page.close().await;
+                return Ok(BrowserChatResult {
+                    full_text: String::new(),
+                    first_token_ms: None,
+                    outcome: BrowserOutcome::PageNotReady,
+                    thread_id: None,
+                    images: Vec::new(),
+                });
+            }
+        }
+    }
+
     // 3b. Resolusi thread (D14): baca URL hasil navigasi/reload.
     // Thread tersimpan yang hilang (dihapus upstream) me-redirect ke
     // /thread/new — id di URL akhir itulah kebenarannya, bukan yang
@@ -1011,7 +1130,12 @@ async fn run_attempt(
     let resolved_thread_id = current_thread_id(&page).await;
     if let Some(tid) = &resolved_thread_id {
         let _ = tx
-            .send(BrowserEvent::ThreadResolved(tid.clone()))
+            .send(BrowserEvent::ThreadResolved {
+                id: tid.clone(),
+                // P3: id sudah ada di URL SEBELUM kirim — client hanya
+                // boleh menguncinya bila ia melanjutkan thread tersimpan.
+                pre_send: true,
+            })
             .await;
     }
     let continuing = match (req.stored_thread_id, &resolved_thread_id) {
@@ -1063,9 +1187,12 @@ async fn run_attempt(
 
     // Jumlah bubble agen SEBELUM kirim (D5/D7 — muse2api `base_agent`):
     // balasan baru = cnt/total naik sesudah kirim.
-    let (base_agent_cnt, base_agent_total) = match poll_once(&page).await {
-        Ok(s) => (s.cnt, s.total),
-        Err(_) => (0, 0),
+    // P1: ikut potret TEKS bubble terakhir (muse2api `base_text`) —
+    // angka saja tidak cukup: teks basi yang non-empty lolos sebagai
+    // "token pertama" bila hanya angka yang dibandingkan.
+    let (base_agent_cnt, base_agent_total, base_text) = match poll_once(&page).await {
+        Ok(s) => (s.cnt, s.total, s.text),
+        Err(_) => (0, 0, String::new()),
     };
 
     // 5. Klik Send (D8 — resolver muse2api, tunggu siap s.d. 3 dtk);
@@ -1112,6 +1239,23 @@ async fn run_attempt(
     // (muse2api `t_sent`), bukan sejak launch browser.
     let sent_at = Instant::now();
 
+    // P3: thread yang terbentuk sesudah kirim — URL berubah dari
+    // /thread/new ke /thread/<id> (bukti thread baru). Laporkan
+    // sebagai pre_send=false supaya client BOLEH menguncinya (beda
+    // dengan id pra-kirim di langkah 3b). Bila URL belum berubah saat
+    // ini (thread terbentuk belakangan), Done mengambilnya lewat
+    // result.thread_id.
+    if let Some(tid) = current_thread_id(&page).await {
+        if resolved_thread_id.as_deref() != Some(tid.as_str()) {
+            let _ = tx
+                .send(BrowserEvent::ThreadResolved {
+                    id: tid,
+                    pre_send: false,
+                })
+                .await;
+        }
+    }
+
     // 6. Polling bubble tiap 60 ms.
     let mut prev_text = String::new();
     let mut full_text = String::new();
@@ -1125,6 +1269,11 @@ async fn run_attempt(
     let mut seen_images: Vec<String> = Vec::new();
     // D7: remedial kirim — sudah klik kirim ulang sekali atau belum.
     let mut resent = false;
+    // P4: verifikasi kirim segera — sudah dicek sekali atau belum, dan
+    // kapan klik ulang dilakukan (Timeout bila prompt tetap di kotak
+    // 2 dtk sesudah klik ulang).
+    let mut send_checked = false;
+    let mut send_reclick_at: Option<Instant> = None;
 
     loop {
         if started.elapsed() > chat_deadline {
@@ -1146,22 +1295,70 @@ async fn run_attempt(
             }
         };
         let text = state.text;
+        // P1: teks basi? Poll ini diabaikan sepenuhnya bila teksnya
+        // sama dengan potret sebelum kirim tanpa bubble non-kosong baru
+        // — ia adalah bubble lama thread yang didarati, BUKAN jawaban
+        // atas prompt ini. Tanpa guard ini, teks basi dihitung token
+        // pertama + dijadikan delta utuh, lalu Done ~200 ms.
+        let is_stale = is_stale_text(&text, &base_text, state.cnt, base_agent_cnt);
+
+        // P4: verifikasi kirim segera (~2 dtk sesudah klik Send) —
+        // prompt yang masih di kotak = klik tidak terkirim: klik ulang
+        // sekali. Bila 2 dtk sesudah klik ulang prompt tetap di kotak
+        // (dan belum ada bubble baru) -> Timeout — jangan tunggu
+        // remedial 25 dtk. Berjalan di semua poll (termasuk yang basi:
+        // isi composer tidak ada hubungannya dengan umur bubble).
+        if !send_checked && sent_at.elapsed() > Duration::from_secs(2) {
+            send_checked = true;
+            if state.composer_len > 0 && state.cnt == base_agent_cnt {
+                tracing::warn!(
+                    "browser chat: prompt masih di kotak 2 dtk sesudah kirim — klik kirim ulang (P4)"
+                );
+                let _ = page.evaluate(click_send_js()).await;
+                send_reclick_at = Some(Instant::now());
+            }
+        } else if let Some(t) = send_reclick_at {
+            if t.elapsed() > Duration::from_secs(2)
+                && state.composer_len > 0
+                && state.cnt == base_agent_cnt
+            {
+                tracing::warn!(
+                    "browser chat: prompt tetap di kotak sesudah klik ulang — Timeout (P4)"
+                );
+                let thread_id = current_thread_id(&page).await;
+                let _ = page.close().await;
+                return Ok(BrowserChatResult {
+                    full_text,
+                    first_token_ms,
+                    outcome: BrowserOutcome::Timeout,
+                    thread_id,
+                    images: Vec::new(),
+                });
+            }
+        }
+
         // Kumpulkan src gambar bubble (D14) — gabungan antar poll.
-        for src in state.images {
-            if !seen_images.contains(&src) {
-                seen_images.push(src);
+        // Poll basi di-skip: gambarnya milik jawaban LAMA.
+        if !is_stale {
+            for src in state.images {
+                if !seen_images.contains(&src) {
+                    seen_images.push(src);
+                }
             }
         }
 
         // Token pertama? (D4: jam dihitung sejak kirim, bukan launch.)
-        if first_token_ms.is_none() && !text.trim().is_empty() {
+        // P1: hanya dari teks yang lolos guard basi.
+        if !is_stale && first_token_ms.is_none() && !text.trim().is_empty() {
             first_token_ms = Some(sent_at.elapsed().as_millis() as u64);
         }
         // Deadline token pertama (40 dtk sejak kirim): belum ada token
         // sama sekali. Teks "Still sending"/"Connecting..." menandakan
         // stuck (§1.4) — keduanya dipetakan ke Timeout (504) di sisi
-        // client.
-        if first_token_ms.is_none() && sent_at.elapsed() > first_token_deadline {
+        // client. P1: teks basi tidak pernah mengisi first_token_ms,
+        // jadi deadline ini yang mengubah "tidak ada jawaban baru"
+        // menjadi Timeout (bukan Done berisi teks basi).
+        if first_token_expired(first_token_ms.is_none(), sent_at.elapsed(), first_token_deadline) {
             if is_stuck_text(&text) {
                 tracing::warn!("browser chat: token pertama tidak datang, teks stuck terdeteksi");
             }
@@ -1178,6 +1375,9 @@ async fn run_attempt(
 
         // Delta = sufiks baru; bila teks tidak melanjutkan teks lama
         // (bubble diganti), kirim teks baru utuh sebagai delta.
+        // P1: poll basi tidak menghasilkan delta (prev_text tidak
+        // diperbarui) — delta pertama jawaban segar nanti adalah teks
+        // segar itu utuh.
         let delta = if text.starts_with(&prev_text) {
             text[prev_text.len()..].to_string()
         } else if prev_text.is_empty() {
@@ -1187,7 +1387,7 @@ async fn run_attempt(
         } else {
             String::new()
         };
-        if !delta.is_empty() {
+        if !is_stale && !delta.is_empty() {
             full_text.push_str(&delta);
             prev_text = text.clone();
             yielded_any = true;
@@ -1208,8 +1408,10 @@ async fn run_attempt(
             }
         }
 
-        // Deteksi kuota dari teks balasan (§1.4).
-        if is_quota_text(&text) {
+        // Deteksi kuota dari teks balasan (§1.4). P1: teks basi
+        // di-skip — pesan kuota di bubble LAMA bukan bukti kuota
+        // attempt ini habis.
+        if !is_stale && is_quota_text(&text) {
             let thread_id = current_thread_id(&page).await;
             let _ = page.close().await;
             if !yielded_any {
@@ -1285,16 +1487,25 @@ async fn run_attempt(
         // halaman yang belum mulai (dulu: Done kosong dikembalikan
         // sebagai sukses — chat "tidak balas"). Balasan hanya gambar
         // (teks kosong, bubble baru ada) tetap sah -> finish_done
-        // mengunduh gambarnya.
-        if first_token_ms.is_some() || has_new_bubble {
+        // mengunduh gambarnya. P1: poll basi tidak boleh menyelesaikan
+        // (should_finish menolak Done basi — teks lama yang "stabil"
+        // bukan bukti jawaban selesai) dan tidak menaikkan
+        // unchanged_polls — poll basi jatuh ke cabang else yang
+        // me-reset penghitung.
+        if !is_stale && (first_token_ms.is_some() || has_new_bubble) {
             if text.len() == last_len {
                 unchanged_polls += 1;
             } else {
                 unchanged_polls = 0;
                 last_len = text.len();
             }
-            let done = (!state.stop_visible && unchanged_polls >= 3)
-                || (state.stop_visible && unchanged_polls >= 80);
+            let done = should_finish(
+                first_token_ms.is_some(),
+                has_new_bubble,
+                is_stale,
+                state.stop_visible,
+                unchanged_polls,
+            );
             if done {
                 let result = finish_done(
                     &page,
@@ -1451,5 +1662,68 @@ mod tests {
             image_filename("https://cdn.x/../../etc/passwd.png", "image/png"),
             "passwd.png"
         );
+    }
+
+    // ---- P1–P4: guard base_text, done-gate, deadline, reset thread ----
+
+    #[test]
+    fn teks_basi_bukan_jawaban() {
+        // (a) teks == base_text tanpa bubble non-kosong baru = basi.
+        let basi = "Ya, buatkan briefing pagi untuk besok. Lanjutan dari cek tadi pagi, ai3.";
+        assert!(is_stale_text(basi, basi, 1, 1));
+        assert!(is_stale_text(basi, basi, 0, 1));
+        // Bubble baru berisi teks yang sama persis = jawaban baru
+        // (cnt naik), bukan basi.
+        assert!(!is_stale_text(basi, basi, 2, 1));
+        // Teks berbeda = segar, walau cnt belum naik.
+        assert!(!is_stale_text("Fotosintesis adalah proses…", basi, 1, 1));
+        // Thread kosong sebelum kirim (base kosong) = semua teks segar.
+        assert!(!is_stale_text("Halo", "", 1, 0));
+        assert!(!is_stale_text("", "", 0, 0));
+        // Teks kosong dengan base berisi = bukan basi (belum ada teks).
+        assert!(!is_stale_text("", basi, 1, 1));
+    }
+
+    #[test]
+    fn done_gate_menolak_done_basi() {
+        // (b) Done basi ditolak walau "token pertama" sudah terlanjur
+        // diset + teks stabil lama — stale mengalahkan segalanya.
+        assert!(!should_finish(true, false, true, false, 10));
+        assert!(!should_finish(true, true, true, false, 10));
+        assert!(!should_finish(true, true, true, true, 100));
+        // Segar + token pertama + stabil 3 poll tanpa Stop = Done.
+        assert!(should_finish(true, false, false, false, 3));
+        assert!(!should_finish(true, false, false, false, 2));
+        // Segar + bubble baru tanpa token (balasan hanya gambar) = Done.
+        assert!(should_finish(false, true, false, false, 3));
+        // Tanpa token dan tanpa bubble baru = belum mulai, bukan Done.
+        assert!(!should_finish(false, false, false, false, 100));
+        // Stop masih terlihat: butuh 80 poll stabil.
+        assert!(should_finish(true, false, false, true, 80));
+        assert!(!should_finish(true, false, false, true, 79));
+    }
+
+    #[test]
+    fn deadline_token_pertama_tanpa_teks_baru() {
+        // (c) 40 dtk tanpa teks baru -> Timeout. Teks basi tidak pernah
+        // mengisi token, jadi deadline ini yang menutup attempt yang
+        // mendarat di thread berisi bubble (bukan Done basi).
+        let d = Duration::from_secs(40);
+        assert!(first_token_expired(false, Duration::from_secs(41), d));
+        assert!(!first_token_expired(false, Duration::from_secs(39), d));
+        assert!(!first_token_expired(false, d, d));
+        // Token sudah ada -> deadline tidak berlaku.
+        assert!(!first_token_expired(true, Duration::from_secs(100), d));
+    }
+
+    #[test]
+    fn thread_baru_berisi_bubble_harus_direset() {
+        // (d) Chat baru (tanpa thread tersimpan) + halaman berisi
+        // bubble -> reset. Thread lanjutan memang berisi bubble.
+        assert!(needs_thread_reset(None, 1));
+        assert!(needs_thread_reset(None, 5));
+        assert!(!needs_thread_reset(None, 0));
+        assert!(!needs_thread_reset(Some("abc-123"), 5));
+        assert!(!needs_thread_reset(Some("abc-123"), 0));
     }
 }

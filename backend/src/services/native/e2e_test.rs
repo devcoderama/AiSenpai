@@ -23,7 +23,9 @@ use sqlx::PgPool;
 use crate::config::Config;
 use crate::models::cookies;
 use crate::services::cookie_crypto;
-use crate::services::native::browser::detect_chromium_path;
+use crate::services::native::browser::{
+    detect_chromium_path, run_browser_chat, BrowserChatRequest, BrowserEvent, BrowserOutcome,
+};
 use crate::services::native::browser_headers::BROWSER_UA;
 use crate::services::native::client::NativeClient;
 use crate::services::native::health::run_health_check_once;
@@ -65,7 +67,7 @@ const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAI
 document.querySelector('[data-testid="hatch-composer-send-button"]').addEventListener('click', async () => {
   const ta = document.querySelector('textarea');
   try { await fetch('/__prompt', { method: 'POST', body: ta.value }); } catch (e) {}
-  if (window.location.pathname === '/thread/new') {
+  if (window.location.pathname.endsWith('/thread/new')) {
     try {
       const id = await (await fetch('/__next-thread-id')).text();
       window.history.replaceState({}, '', '/thread/' + id);
@@ -116,6 +118,61 @@ struct MockState {
     visited_paths: tokio::sync::Mutex<Vec<String>>,
     prompts: tokio::sync::Mutex<Vec<String>>,
     next_thread: tokio::sync::Mutex<u32>,
+    /// Berapa kali /once-stale/thread/new disajikan (P1–P4): sajian
+    /// pertama berisi bubble basi, sajian berikut halaman kosong.
+    once_stale_served: tokio::sync::Mutex<u32>,
+}
+
+/// Halaman thread dengan SATU bubble agen basi (P1–P4 — meniru thread
+/// kopi yang didarati /thread/new): teksnya harus TIDAK PERNAH muncul
+/// di jawaban tes — bila muncul, guard base_text / verifikasi thread
+/// kosong gagal.
+fn seeded_thread_html() -> String {
+    MOCK_THREAD_HTML.replacen(
+        "<div id=\"chat\"></div>",
+        "<div id=\"chat\"><div class=\"hatch-chat-groupable-bubble hatch-agent-bubble-bg\"><span>Jawaban basi kopi — Seduh Senja yang kemarin aku bilang belum dicek, ternyata juga sudah dipakai.</span></div></div>",
+        1,
+    )
+}
+
+async fn mock_once_stale_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    let mut n = st.once_stale_served.lock().await;
+    *n += 1;
+    if *n == 1 {
+        Html(seeded_thread_html()).into_response()
+    } else {
+        Html(MOCK_THREAD_HTML).into_response()
+    }
+}
+
+async fn mock_always_stale_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    Html(seeded_thread_html()).into_response()
+}
+
+async fn mock_land_new_page(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<MockState>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    st.visited_paths
+        .lock()
+        .await
+        .push(uri.path().to_string());
+    // /thread/new me-redirect ke thread lama akun (P3).
+    axum::response::Redirect::temporary("/land/thread/preexisting-1").into_response()
 }
 
 async fn mock_thread_page(
@@ -276,6 +333,13 @@ async fn start_mock_server() -> (u16, std::sync::Arc<MockState>) {
     let app = Router::new()
         .route("/thread/new", get(mock_thread_page))
         .route("/thread/{id}", get(mock_thread_page))
+        // Varian P1–P4 (lihat mock_once_stale_page dkk).
+        .route("/once-stale/thread/new", get(mock_once_stale_page))
+        .route("/once-stale/thread/{id}", get(mock_thread_page))
+        .route("/always-stale/thread/new", get(mock_always_stale_page))
+        .route("/always-stale/thread/{id}", get(mock_thread_page))
+        .route("/land/thread/new", get(mock_land_new_page))
+        .route("/land/thread/{id}", get(mock_thread_page))
         .route("/__img/cat.png", get(mock_png))
         .route("/__next-thread-id", get(mock_next_thread_id))
         .route("/__prompt", post(mock_record_prompt))
@@ -1347,4 +1411,243 @@ async fn cookie_allocation_zero_user_and_guest_fallback() {
     })
     .await;
     assert!(res.is_ok(), "tes alokasi 0008 kehabisan waktu 120 dtk");
+}
+
+/// E2E P1–P4 — gejala produksi 8 Des 2026: dua chat baru berbeda
+/// dibalas teks basi yang IDENTIK dari thread kopi akun upstream.
+/// Skenario memakai halaman mock bervarian (lihat mock_*_page):
+/// - A: /once-stale/thread/new berisi bubble basi pada sajian pertama,
+///   kosong sesudah navigasi ulang -> P2 pulih, P1 menjaga jawaban.
+/// - B: /always-stale/thread/new SELALU berisi bubble basi -> P2
+///   menyerah PageNotReady, prompt TIDAK BOLEH terkirim.
+/// - C: /land/thread/new me-redirect ke thread lama akun (tanpa
+///   bubble) -> chat berhasil, TAPI P3 melarang thread pra-kirim
+///   dikunci ke conversation.
+#[tokio::test]
+async fn native_e2e_stale_bubble_p1p4() {
+    let res = tokio::time::timeout(Duration::from_secs(240), async {
+        let Some(chrome) = detect_chromium_path(None) else {
+            eprintln!("SKIP e2e: Chromium tidak ditemukan");
+            return;
+        };
+        let Some(pg) = TempPg::start().await else {
+            return; // Pesan skip sudah dicetak di start().
+        };
+        let (mock_port, mock_state) = start_mock_server().await;
+        let upload_dir =
+            std::env::temp_dir().join(format!("aisenpai-e2e-p1p4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&upload_dir);
+        std::fs::create_dir_all(&upload_dir).expect("buat upload dir tes");
+        let cfg = Arc::new(test_config(&pg, mock_port, &chrome, &upload_dir));
+        let key = cfg.cookie_enc_key.expect("COOKIE_ENC_KEY tes harus ada");
+        let _a = insert_dummy_cookie(
+            &pg.pool,
+            &key,
+            "p1p4-A",
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+        )
+        .await;
+
+        let count_visits = |paths: &[String], want: &str| {
+            paths.iter().filter(|p| p.as_str() == want).count()
+        };
+
+        // ---- Skenario A (P2 pulih + P1): sajian pertama berisi
+        // bubble basi, sajian berikut kosong.
+        let cfg_a = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/once-stale/thread/new");
+            Arc::new(c)
+        };
+        let client_a = NativeClient::new(pg.pool.clone(), Arc::clone(&cfg_a));
+        let conv_a = crate::models::create_conversation(
+            &pg.pool,
+            None,
+            Some("p1p4-dev-a"),
+            None,
+            "tes p2",
+            "muse-spark",
+        )
+        .await
+        .expect("buat conversation A");
+        let ctx_a = ChatContext {
+            user_id: None,
+            role: "guest".to_string(),
+            conversation_id: Some(conv_a.id),
+            attempt_id: uuid::Uuid::new_v4(),
+            guest_device_id: Some("p1p4-dev-a".to_string()),
+            ephemeral: false,
+            client_thread_id: None,
+        };
+        let (raw_a, answer_a) = drain_chat(
+            &client_a,
+            &[UpstreamMessage {
+                role: "user".to_string(),
+                content: "jelaskan fotosintesis dengan bahasa sederhana".to_string(),
+            }],
+            &ctx_a,
+        )
+        .await;
+        assert!(
+            raw_a.contains("data: [DONE]"),
+            "skenario A harus [DONE], dapat: {raw_a}"
+        );
+        assert!(
+            answer_a.contains("Halo dari mock!"),
+            "skenario A harus berisi jawaban mock yang segar, dapat: {answer_a:?}"
+        );
+        assert!(
+            !answer_a.contains("Seduh Senja"),
+            "skenario A TIDAK BOLEH berisi teks basi kopi, dapat: {answer_a:?}"
+        );
+        let thread_a = crate::models::get_conversation_thread_id(&pg.pool, conv_a.id)
+            .await
+            .expect("baca thread A")
+            .expect("skenario A harus mengikat thread baru");
+        assert!(
+            thread_a.starts_with("mock-thread-"),
+            "thread A harus id baru dari mock, dapat: {thread_a}"
+        );
+        let visits_a =
+            count_visits(&mock_state.visited_paths.lock().await, "/once-stale/thread/new");
+        assert!(
+            visits_a >= 2,
+            "P2 harus navigasi ulang ke /thread/new (kunjungan >= 2), dapat: {visits_a}"
+        );
+        assert_eq!(
+            mock_state.prompts.lock().await.last().map(String::as_str),
+            Some("jelaskan fotosintesis dengan bahasa sederhana"),
+            "prompt A harus terkirim verbatim sesudah navigasi ulang"
+        );
+
+        // ---- Skenario B (P2 PageNotReady): halaman SELALU berisi
+        // bubble basi — prompt tidak boleh terkirim, outcome
+        // PageNotReady, tanpa delta / ThreadResolved.
+        let prompts_before = mock_state.prompts.lock().await.len();
+        let cfg_b = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/always-stale/thread/new");
+            Arc::new(c)
+        };
+        let (btx, mut brx) = tokio::sync::mpsc::channel::<BrowserEvent>(64);
+        let drain_b = tokio::spawn(async move {
+            let mut deltas = 0usize;
+            let mut resolved = 0usize;
+            while let Some(ev) = brx.recv().await {
+                match ev {
+                    BrowserEvent::Delta(_) => deltas += 1,
+                    BrowserEvent::ThreadResolved { .. } => resolved += 1,
+                    BrowserEvent::Error { .. } => {}
+                }
+            }
+            (deltas, resolved)
+        });
+        let req_b = BrowserChatRequest {
+            prompt_new: "halo, jawab singkat",
+            prompt_continue: None,
+            stored_thread_id: None,
+            page_url: &cfg_b.muse_chat_url,
+            capture_images: false,
+        };
+        let result_b = run_browser_chat(
+            &cfg_b,
+            "hatch_sess=dummy-a; hatch_vml=dummy-vml-a; hatch_gw=dummy-gw-a",
+            &req_b,
+            btx,
+        )
+        .await
+        .expect("run_browser_chat B tidak boleh error");
+        let (deltas_b, resolved_b) = drain_b.await.expect("drain B");
+        assert_eq!(
+            result_b.outcome,
+            BrowserOutcome::PageNotReady,
+            "skenario B harus PageNotReady"
+        );
+        assert!(
+            result_b.full_text.is_empty(),
+            "skenario B full_text harus kosong"
+        );
+        assert_eq!(deltas_b, 0, "skenario B tidak boleh ada delta");
+        assert_eq!(
+            resolved_b, 0,
+            "skenario B tidak boleh ada ThreadResolved (P2 sebelum 3b)"
+        );
+        assert_eq!(
+            mock_state.prompts.lock().await.len(),
+            prompts_before,
+            "skenario B prompt TIDAK BOLEH terkirim ke halaman"
+        );
+        let visits_b = count_visits(
+            &mock_state.visited_paths.lock().await,
+            "/always-stale/thread/new",
+        );
+        assert!(
+            visits_b >= 2,
+            "P2 harus navigasi ulang sebelum menyerah (kunjungan >= 2), dapat: {visits_b}"
+        );
+
+        // ---- Skenario C (P3): /thread/new me-redirect ke thread lama
+        // akun (tanpa bubble). Chat berhasil, TAPI conversation TIDAK
+        // BOLEH terikat ke thread pra-kirim itu.
+        let cfg_c = {
+            let mut c = (*cfg).clone();
+            c.muse_chat_url = format!("http://127.0.0.1:{mock_port}/land/thread/new");
+            Arc::new(c)
+        };
+        let client_c = NativeClient::new(pg.pool.clone(), Arc::clone(&cfg_c));
+        let conv_c = crate::models::create_conversation(
+            &pg.pool,
+            None,
+            Some("p1p4-dev-c"),
+            None,
+            "tes p3",
+            "muse-spark",
+        )
+        .await
+        .expect("buat conversation C");
+        let ctx_c = ChatContext {
+            user_id: None,
+            role: "guest".to_string(),
+            conversation_id: Some(conv_c.id),
+            attempt_id: uuid::Uuid::new_v4(),
+            guest_device_id: Some("p1p4-dev-c".to_string()),
+            ephemeral: false,
+            client_thread_id: None,
+        };
+        let (raw_c, answer_c) = drain_chat(
+            &client_c,
+            &[UpstreamMessage {
+                role: "user".to_string(),
+                content: "siapa kamu?".to_string(),
+            }],
+            &ctx_c,
+        )
+        .await;
+        assert!(
+            raw_c.contains("data: [DONE]"),
+            "skenario C harus [DONE], dapat: {raw_c}"
+        );
+        assert!(
+            answer_c.contains("Halo dari mock!"),
+            "skenario C harus berisi jawaban mock, dapat: {answer_c:?}"
+        );
+        let thread_c = crate::models::get_conversation_thread_id(&pg.pool, conv_c.id)
+            .await
+            .expect("baca thread C");
+        assert!(
+            thread_c.is_none(),
+            "skenario C: thread pra-kirim TIDAK BOLEH dikunci ke conversation, dapat: {thread_c:?}"
+        );
+        let paths_c = mock_state.visited_paths.lock().await;
+        assert!(
+            paths_c.iter().any(|p| p == "/land/thread/new"),
+            "skenario C harus mengunjungi /land/thread/new"
+        );
+        assert!(
+            paths_c.iter().any(|p| p == "/land/thread/preexisting-1"),
+            "skenario C harus mendarat di thread lama sesudah redirect"
+        );
+    })
+    .await;
+    assert!(res.is_ok(), "tes P1–P4 kehabisan waktu 240 dtk");
 }

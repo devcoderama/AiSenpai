@@ -466,6 +466,11 @@ impl NativeClient {
         // (redirect / thread baru terbentuk) — attempt fallback
         // (cookie berikutnya) memakai id TERBARU, bukan yang lama.
         let mut live_thread_id = plan.thread_id.clone();
+        // P3: id thread yang sudah ada di URL SEBELUM kirim (browser
+        // mendarat di thread lama akun) — dicatat terpisah supaya
+        // thread akhir tidak dikunci bila ia ternyata id pra-kirim
+        // yang diabaikan (bukan thread baru yang terbentuk).
+        let mut pre_send_thread_id: Option<String> = None;
 
         loop {
             // Cookie yang sudah ditandai tidak aktif (oleh health check /
@@ -658,15 +663,33 @@ impl NativeClient {
                     }
                     // Browser mendarat di thread (D14): kunci segera ke
                     // conversation + pakai untuk attempt berikutnya.
-                    BrowserEvent::ThreadResolved(tid) => {
-                        if live_thread_id.as_deref() != Some(tid.as_str()) {
-                            live_thread_id = Some(tid.clone());
-                            if let Some(cid) = plan.conversation_id {
-                                let _ = crate::models::set_conversation_thread_id(
-                                    &self.pool, cid, &tid,
-                                )
-                                .await;
+                    // P3: id pra-kirim (sudah ada di URL SEBELUM prompt
+                    // dikirim) hanya boleh dikunci bila ia melanjutkan
+                    // thread tersimpan conversation ini (continuing).
+                    // Id pra-kirim lain = pendaratan salah (browser
+                    // mendarat di thread lama akun) — JANGAN jadikan
+                    // thread attempt ini dan JANGAN simpan ke DB; id
+                    // yang muncul sesudah kirim (thread baru terbentuk)
+                    // selalu boleh dipakai.
+                    BrowserEvent::ThreadResolved { id: tid, pre_send } => {
+                        if pre_send {
+                            pre_send_thread_id = Some(tid.clone());
+                        }
+                        if should_save_thread(pre_send, plan.thread_id.as_deref() == Some(tid.as_str()))
+                        {
+                            if live_thread_id.as_deref() != Some(tid.as_str()) {
+                                live_thread_id = Some(tid.clone());
+                                if let Some(cid) = plan.conversation_id {
+                                    let _ = crate::models::set_conversation_thread_id(
+                                        &self.pool, cid, &tid,
+                                    )
+                                    .await;
+                                }
                             }
+                        } else {
+                            tracing::warn!(
+                                "native chat: browser mendarat di thread {tid} sebelum kirim (bukan thread tersimpan) — diabaikan, tidak dikunci ke conversation (P3)"
+                            );
                         }
                     }
                 }
@@ -729,22 +752,39 @@ impl NativeClient {
                         .clone()
                         .or_else(|| live_thread_id.clone());
                     if let Some(tid) = &final_thread_id {
-                        if live_thread_id.as_deref() != Some(tid.as_str()) {
-                            if let Some(cid) = plan.conversation_id {
-                                let _ = crate::models::set_conversation_thread_id(
-                                    &self.pool, cid, tid,
-                                )
-                                .await;
+                        // P3: thread akhir hanya dikunci bila ia
+                        // melanjutkan thread tersimpan ATAU terbentuk
+                        // sesudah kirim. Id pra-kirim yang diabaikan di
+                        // atas (pendaratan salah) tidak boleh dikunci
+                        // lewat jalur ini juga, tidak boleh diserahkan
+                        // ke client tamu (take_thread_id / event
+                        // `thread`), dan tidak boleh masuk tmap —
+                        // wrapper drive_chat menandai attempt ini None.
+                        let trusted = is_trusted_final_thread(
+                            tid,
+                            plan.thread_id.as_deref(),
+                            pre_send_thread_id.as_deref(),
+                        );
+                        if !trusted {
+                            tracing::warn!(
+                                "native chat: thread akhir {tid} adalah id pra-kirim yang diabaikan — tidak dikunci ke conversation (P3)"
+                            );
+                        } else {
+                            if live_thread_id.as_deref() != Some(tid.as_str()) {
+                                if let Some(cid) = plan.conversation_id {
+                                    let _ = crate::models::set_conversation_thread_id(
+                                        &self.pool, cid, tid,
+                                    )
+                                    .await;
+                                }
                             }
-                        }
-                        {
-                            let mut tmap = self.thread_ids.lock().await;
-                            tmap.insert(plan.attempt_id, Some(tid.clone()));
-                        }
-                        if plan.conversation_id.is_none() && plan.user_id.is_none() {
-                            let _ = tx
-                                .send(sse_thread_line(tid))
-                                .await;
+                            {
+                                let mut tmap = self.thread_ids.lock().await;
+                                tmap.insert(plan.attempt_id, Some(tid.clone()));
+                            }
+                            if plan.conversation_id.is_none() && plan.user_id.is_none() {
+                                let _ = tx.send(sse_thread_line(tid)).await;
+                            }
                         }
                     }
                     // Jejak anonim tamu (migrasi 0006): SATU baris
@@ -999,6 +1039,28 @@ impl NativeClient {
     }
 }
 
+/// P3: bolehkah id thread dari event ThreadResolved dikunci ke
+/// conversation? Hanya bila id muncul sesudah kirim (thread baru
+/// terbentuk), atau id itu melanjutkan thread tersimpan conversation
+/// ini. Id pra-kirim yang bukan lanjutan = pendaratan salah.
+fn should_save_thread(pre_send: bool, continuing: bool) -> bool {
+    !pre_send || continuing
+}
+
+/// P3: bolehkah thread akhir (dari URL saat Done) dikunci / diserahkan
+/// ke client? Sama dengan should_save_thread, dinyatakan lewat id
+/// pra-kirim yang tercatat: thread akhir terpercaya bila ia melanjutkan
+/// thread tersimpan, ATAU berbeda dari id yang sudah ada sebelum kirim
+/// (berarti terbentuk sesudah kirim). Bila tidak ada id pra-kirim yang
+/// tercatat, thread akhir pasti terbentuk sesudah kirim.
+fn is_trusted_final_thread(
+    final_id: &str,
+    stored_thread_id: Option<&str>,
+    pre_send_thread_id: Option<&str>,
+) -> bool {
+    stored_thread_id == Some(final_id) || pre_send_thread_id != Some(final_id)
+}
+
 /// Dekripsi header cookie (di memori). Pesan error tidak mengandung isi.
 fn decrypt_header(
     key: &[u8; 32],
@@ -1036,5 +1098,39 @@ fn sse_done_line() -> String {
 fn sse_error_line(error_type: &str, message: &str) -> String {
     let value = serde_json::json!({"error": {"type": error_type, "message": message}});
     format!("data: {value}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_resolve_prakirim_tanpa_thread_tersimpan_tidak_disimpan() {
+        // (e) Id pra-kirim pada conversation tanpa thread tersimpan
+        // (continuing=false) = pendaratan salah — JANGAN simpan.
+        assert!(!should_save_thread(true, false));
+        // Id pra-kirim yang melanjutkan thread tersimpan = boleh.
+        assert!(should_save_thread(true, true));
+        // Id sesudah kirim (thread baru terbentuk) = selalu boleh.
+        assert!(should_save_thread(false, false));
+        assert!(should_save_thread(false, true));
+    }
+
+    #[test]
+    fn thread_akhir_hanya_yang_tepercaya() {
+        // Melanjutkan thread tersimpan = tepercaya.
+        assert!(is_trusted_final_thread("kopi-1", Some("kopi-1"), Some("kopi-1")));
+        // Thread baru (tidak ada id pra-kirim tercatat) = tepercaya.
+        assert!(is_trusted_final_thread("baru-1", None, None));
+        // Id pra-kirim yang diabaikan, muncul lagi sebagai thread akhir
+        // = TIDAK tepercaya (pendaratan salah).
+        assert!(!is_trusted_final_thread("kopi-1", None, Some("kopi-1")));
+        // Id pra-kirim dicatat, tapi thread akhir berbeda (terbentuk
+        // sesudah kirim) = tepercaya.
+        assert!(is_trusted_final_thread("baru-2", None, Some("kopi-1")));
+        // Thread tersimpan dilanjutkan walau ada id pra-kirim lain yang
+        // tercatat = tepercaya (stored yang menang).
+        assert!(is_trusted_final_thread("lama-1", Some("lama-1"), Some("kopi-1")));
+    }
 }
 
