@@ -13,14 +13,18 @@
 //      (Network.setCookie untuk .muse.ai + muse.ai, secure, path /,
 //      expiry +7 hari bila tidak diketahui — meniru muse2api),
 //      reload supaya halaman termuat dengan sesi itu
-//   3. cek ada composer (textarea) — bila tidak ada, sesi mati
-//   4. isi prompt lewat React setter + event input/change (cara muse2api),
-//      fallback ketik langsung (type_str)
-//   5. klik Send (data-testid hatch-composer-send-button), fallback
-//      klik via JS, fallback tombol Enter
+//   3. tunggu hidrasi (D2, 60 dtk) lalu klasifikasikan body bila
+//      tidak siap (D1): login wall -> sesi mati; "Connecting..." ->
+//      PageNotReady (transien); sisanya -> Timeout. HANYA bukti
+//      eksplisit yang boleh memvonis mati.
+//   4. fokus + klik nyata di composer, isi prompt lewat React setter
+//      (cara muse2api), fallback Input.insertText (D7)
+//   5. klik Send via resolver muse2api (tunggu siap s.d. 3 dtk),
+//      fallback Ctrl+Enter lalu Enter via CDP nyata (D7/D8)
 //   6. polling bubble tiap 60 ms: delta = sufiks baru teks bubble
 //      asisten terakhir; selesai bila tombol Stop hilang + 3 poll tanpa
-//      teks baru, atau teks stabil >= 80 poll
+//      teks baru, atau teks stabil >= 80 poll — HANYA sesudah token
+//      pertama atau bubble baru (D5: tanpa itu, Done kosong = Timeout)
 //   7. deteksi error dari teks/DOM: kuota (regex §1.4), stuck/timeout
 //
 // KEAMANAN: nilai cookie TIDAK PERNAH ditulis ke log — yang dicatat
@@ -32,6 +36,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::input::{
+    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams,
+    DispatchMouseEventType, InsertTextParams, MouseButton,
+};
 use chromiumoxide::cdp::browser_protocol::network::CookieParam;
 use chromiumoxide::cdp::browser_protocol::network::TimeSinceEpoch;
 use chromiumoxide::Page;
@@ -42,10 +50,10 @@ use crate::config::Config;
 use crate::services::upstream::UpstreamError;
 
 /// Selector DOM muse.ai (temuan riset §1.4 — rapuh terhadap perubahan UI).
-pub const SEND_BUTTON_SELECTOR: &str = "[data-testid=\"hatch-composer-send-button\"]";
-pub const COMPOSER_SELECTOR: &str = "textarea";
-// Selector tombol Stop + bubble asisten dipakai di dalam POLL_JS
-// (string inline) — bukan sebagai konstanta terpisah.
+/// D8: tombol kirim/stop TIDAK LAGI satu data-testid — resolver JS
+/// `SEND_BUTTON_JS` + deteksi Stop di `POLL_JS` (port muse2api).
+/// Selector tombol Stop + bubble asisten dipakai di dalam POLL_JS
+/// (string inline) — bukan sebagai konstanta terpisah.
 
 /// Regex kuota upstream (§1.4) sebagai pencocokan substring — tanpa crate
 /// regex (cukup untuk pola tetap ini).
@@ -57,8 +65,16 @@ const QUOTA_MARKERS: &[&str] = &[
     "token limit",
 ];
 
-/// Teks yang menandakan generation stuck (§1.4).
-const STUCK_MARKERS: &[&str] = &["still sending", "delivery not confirmed", "connecting..."];
+/// Teks yang menandakan generation stuck (§1.4) — ditambah dua
+/// frasa Mandarin dari muse2api (`Still sending|Delivery not
+/// confirmed|正在发送|未确认送达`).
+const STUCK_MARKERS: &[&str] = &[
+    "still sending",
+    "delivery not confirmed",
+    "connecting...",
+    "正在发送",
+    "未确认送达",
+];
 
 /// Apakah teks balasan menandakan kuota akun upstream habis.
 pub fn is_quota_text(text: &str) -> bool {
@@ -76,6 +92,44 @@ pub fn is_quota_text(text: &str) -> bool {
 pub fn is_stuck_text(text: &str) -> bool {
     let lower = text.to_lowercase();
     STUCK_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Penanda login wall di teks body halaman (D1 — muse2api
+/// `ensure_page`, regex `log in|sign in|create an account|登录|use
+/// another account`, dicek pada body lowercase).
+const LOGIN_WALL_MARKERS: &[&str] = &[
+    "log in",
+    "sign in",
+    "create an account",
+    "登录",
+    "use another account",
+];
+
+/// Hasil klasifikasi kegagalan load halaman (D1 — meniru muse2api):
+/// hanya LoginWall yang merupakan bukti sesi mati.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLoadClass {
+    /// Teks login wall ditemukan — sesi benar-benar logout/mati.
+    LoginWall,
+    /// Halaman masih "Connecting..." — transien, bukan bukti mati.
+    NotReady,
+    /// Tidak ada bukti apa pun — timeout load biasa.
+    Timeout,
+}
+
+/// Klasifikasikan teks body (sudah lowercase, max 1200 karakter)
+/// seperti muse2api `ensure_page`: "connecting..." dulu (transien),
+/// lalu regex login-wall, sisanya timeout biasa. Urutan ini penting:
+/// halaman yang masih connecting TIDAK BOLEH divonis mati walau
+/// ada kata login di body-nya.
+pub fn classify_page_body(body_lower: &str) -> PageLoadClass {
+    if body_lower.contains("connecting...") {
+        return PageLoadClass::NotReady;
+    }
+    if LOGIN_WALL_MARKERS.iter().any(|m| body_lower.contains(m)) {
+        return PageLoadClass::LoginWall;
+    }
+    PageLoadClass::Timeout
 }
 
 /// Ambil id thread dari URL halaman muse.ai (D14): segmen sesudah
@@ -149,6 +203,12 @@ pub enum BrowserOutcome {
     QuotaMidStream,
     /// Sesi mati (tidak ada composer sesudah reload / login wall).
     SessionDead,
+    /// Halaman belum siap sesudah budget hidrasi habis (masih
+    /// "Connecting..." / belum ter-hidrasi) — transien, BUKAN bukti
+    /// sesi mati. Pemanggil (client.rs) memperlakukannya seperti
+    /// Timeout: fallback ke cookie berikutnya TANPA menulis status
+    /// dead ke DB (D1).
+    PageNotReady,
     /// Token pertama tidak datang dalam batas waktu, atau chat melewati
     /// timeout absolut.
     Timeout,
@@ -288,66 +348,197 @@ fn cookie_domains_for(page_url: &str) -> Vec<String> {
     }
 }
 
-/// JS polling bubble (§1.4): scroll ke bawah (virtual list), baca bubble
-/// asisten terakhir yang tidak kosong + status tombol Stop + ada composer.
-/// D14: ikut kumpulkan `src` semua <img> di bubble itu (gambar balasan
-/// asisten — dulu hanya teks yang dibaca, gambar hilang di perjalanan).
-/// `img.src` (properti) selalu URL absolut — siap fetch ulang / dedupe.
+/// JS polling bubble (D6 — port `_POLL_CHAT_JS` muse2api,
+/// engine.py:1573-1584): cari elemen scrollable TERBESAR (overflowY
+/// auto/scroll, scrollHeight > clientHeight+100) dan scroll ke bawah
+/// — virtual list muse.ai hanya me-render bubble bila container
+/// dalamnya di-scroll, bukan `document.scrollingElement`. Scope
+/// pencarian bubble: `main` / `[class*="chat-scroll"]` /
+/// `[class*="hatch-chat-scroll"]`.
+/// D14: ikut kumpulkan `src` semua <img> di bubble asisten terakhir
+/// yang berisi teks (gambar balasan — dulu hanya teks yang dibaca,
+/// gambar hilang di perjalanan). `img.src` (properti) selalu URL
+/// absolut — siap fetch ulang / dedupe.
+/// D7: ikut kembalikan `composer_len` (teks yang masih di kotak —
+/// remedial kirim) dan `tail` (1200 karakter terakhir body — deteksi
+/// stuck/kuota). D8: deteksi Stop multi-sinyal (data-testid ATAU
+/// `button[aria-label*="Stop" i]` ATAU `aria-label*="停止"`).
 const POLL_JS: &str = r#"() => {
-  const scroller = document.querySelector('main') || document.scrollingElement;
-  if (scroller) scroller.scrollTop = scroller.scrollHeight;
-  const bubbles = Array.from(document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]'));
-  let text = '';
-  let images = [];
-  for (const b of bubbles) {
-    if (b.className.includes('hatch-agent-bubble-bg')) {
-      const t = (b.innerText || '');
-      if (t.trim()) {
-        text = t;
-        images = Array.from(b.querySelectorAll('img')).map(i => i.src).filter(s => s);
-      }
-    }
+  var els=[...document.querySelectorAll('*')].filter(function(e){
+    var s=getComputedStyle(e);
+    return (s.overflowY==='auto'||s.overflowY==='scroll')&&e.scrollHeight>e.clientHeight+100;});
+  els.sort(function(a,b){return b.scrollHeight-a.scrollHeight;});
+  if(els[0])els[0].scrollTop=els[0].scrollHeight;
+  var scope=document.querySelector('main,[class*="chat-scroll"],[class*="hatch-chat-scroll"]')||document.body;
+  var bs=[].slice.call(scope.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]'))
+    .filter(function(b){return /hatch-agent-bubble-bg/.test(b.className||'');});
+  var nonEmpty=bs.filter(function(b){return ((b.innerText||'').trim().length)>0;});
+  var txt=nonEmpty.length?(nonEmpty[nonEmpty.length-1].innerText||'').trim():'';
+  var images=[];
+  if (nonEmpty.length) {
+    images = Array.from(nonEmpty[nonEmpty.length-1].querySelectorAll('img')).map(i => i.src).filter(s => s);
   }
-  const stop = !!document.querySelector('[data-testid="hatch-composer-stop-button"]');
-  const composer = !!document.querySelector('textarea');
-  return { text, stop_visible: stop, has_composer: composer, images };
+  var stop=!!(document.querySelector('[data-testid="hatch-composer-stop-button"]')
+    ||document.querySelector('button[aria-label*="Stop" i]')
+    ||document.querySelector('button[aria-label*="停止"]'));
+  var composer = !!document.querySelector('textarea');
+  var composerLen = (document.querySelector('textarea')||{value:''}).value.length;
+  var tail = document.body ? (document.body.innerText||'').slice(-1200) : '';
+  return { text: txt, cnt: nonEmpty.length, total: bs.length, stop_visible: stop, has_composer: composer, images: images, composer_len: composerLen, tail: tail };
 }"#;
 
 /// JS isi prompt lewat React setter (cara muse2api — input React tidak
-/// merespons penugasan .value biasa). Prompt disisipkan sebagai literal
-/// string JSON (aman dari injeksi).
+/// merespons penugasan .value biasa). Mengembalikan panjang nilai
+/// yang menempel (0 = tidak ada textarea / setter gagal) — muse2api
+/// memakai panjang ini untuk memutuskan fallback `Input.insertText`.
+/// Prompt disisipkan sebagai literal string JSON (aman dari injeksi).
 fn set_prompt_js(prompt: &str) -> String {
     let lit = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         r#"() => {{
   const prompt = {lit};
   const ta = document.querySelector('textarea');
-  if (!ta) return false;
+  if (!ta) return 0;
+  ta.focus();
   const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
   setter.call(ta, prompt);
   ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
   ta.dispatchEvent(new Event('change', {{ bubbles: true }}));
-  return true;
+  return (ta.value || '').length;
 }}"#
     )
 }
 
-/// JS fallback klik Send (bila CDP click tidak menemukan tombol).
-const CLICK_SEND_JS: &str = r#"() => {
-  const btn = document.querySelector('[data-testid="hatch-composer-send-button"]');
-  if (!btn) return false;
-  btn.click();
+/// JS fokus composer (D7 — muse2api `_send` langkah 1): scroll
+/// textarea ke tengah viewport + fokus nyata sebelum diisi.
+const FOCUS_TEXTAREA_JS: &str = r#"() => {
+  const ta = document.querySelector('textarea');
+  if (!ta) return false;
+  ta.scrollIntoView({block: 'center', inline: 'nearest'});
+  ta.focus();
   return true;
 }"#;
 
-/// JS fallback tekan Enter di composer.
-const PRESS_ENTER_JS: &str = r#"() => {
-  const ta = document.querySelector('textarea');
-  if (!ta) return false;
-  ta.focus();
-  ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  return true;
+/// JS koordinat tengah textarea (D7): untuk klik mouse nyata via CDP
+/// (`Input.dispatchMouseEvent`, seperti muse2api). Null bila tidak
+/// ada textarea.
+const TEXTAREA_RECT_JS: &str = r#"() => {
+  const t = document.querySelector('textarea');
+  if (!t) return null;
+  const r = t.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
 }"#;
+
+#[derive(Debug, serde::Deserialize)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+/// Resolver tombol kirim (D8 — port `_SEND_BUTTON_JS` muse2api,
+/// engine.py:1103-1141, verbatim): cari dari ancestor terdekat
+/// textarea — terima `aria-label` "send message"/"发送消息"/dst ATAU
+/// `data-testid` hatch-composer-send-button|composer-send-button|
+/// send-button ATAU innerText; cek visible, kecualikan nav/aside/
+/// bubble. JANGAN cari di seluruh dokumen: preview riwayat bisa
+/// mengandung kata "send"/"Resend"/"Send feedback".
+const SEND_BUTTON_JS: &str = r##"(function(){
+    function visible(e){
+        return e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+    }
+    var ta = document.activeElement;
+    if (!ta || !ta.matches('textarea') || !visible(ta)) {
+        ta = Array.from(document.querySelectorAll('textarea')).find(visible);
+    }
+    if (!ta) return null;
+    var label = /^(?:send(?:\s+message)?|发送(?:消息)?|發送(?:訊息)?|傳送(?:訊息)?|送出)$/i;
+    var testId = /^(?:hatch-composer-send-button|composer-send-button|send-button)$/i;
+    function isSend(b){
+        if (!visible(b) || b.closest('aside,nav,[role="navigation"],'
+            + 'div[class*="chat-user-bubble"],div[class*="group/msg"],'
+            + 'div[class*="hatch-chat-groupable-bubble"]')) return false;
+        return label.test((b.getAttribute('aria-label') || '').trim())
+            || testId.test((b.getAttribute('data-testid') || '').trim())
+            || label.test((b.innerText || '').trim());
+    }
+    for (var r = ta.parentElement; r && r !== document.body; r = r.parentElement) {
+        var b = Array.from(r.querySelectorAll('button,[role="button"]')).find(isSend);
+        if (b) return b;
+        if (r.matches('form,main,[role="main"]')) break;
+    }
+    return null;
+})()"##;
+
+/// Kondisi tombol kirim "disabled" (D8 — muse2api `_SEND_DISABLED_JS`).
+const SEND_DISABLED_JS: &str = "b.disabled || b.matches(':disabled') || b.getAttribute('aria-disabled') === 'true' || b.closest('[inert]')";
+
+/// JS klik kirim (D8 — muse2api `_CLICK_SEND_JS`): 'clicked' /
+/// 'disabled' / 'no-button'. Dibangun dari resolver + kondisi
+/// disabled di atas (bukan satu data-testid seperti dulu).
+fn click_send_js() -> String {
+    format!(
+        "(function(){{var b={};if(!b)return 'no-button';if({})return 'disabled';b.click();return 'clicked';}})()",
+        SEND_BUTTON_JS, SEND_DISABLED_JS
+    )
+}
+
+/// Klik mouse nyata (CDP `Input.dispatchMouseEvent`) di koordinat
+/// viewport — meniru muse2api `_send` (bukan synthetic JS click).
+async fn cdp_mouse_click(page: &Page, x: f64, y: f64) -> bool {
+    let mut ok = true;
+    for t in [
+        DispatchMouseEventType::MousePressed,
+        DispatchMouseEventType::MouseReleased,
+    ] {
+        let cmd = match DispatchMouseEventParams::builder()
+            .r#type(t)
+            .x(x)
+            .y(y)
+            .button(MouseButton::Left)
+            .click_count(1)
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        if page.execute(cmd).await.is_err() {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Tekan Enter via CDP nyata (`Input.dispatchKeyEvent`: keyDown,
+/// char, keyUp) — meniru muse2api `_send` fallback (BUKAN synthetic
+/// `KeyboardEvent` JS seperti dulu). `modifiers` 1 = kombinasi
+/// pertama muse2api (Ctrl+Enter di sana), 0 = Enter biasa.
+async fn cdp_press_enter(page: &Page, modifiers: i64) -> bool {
+    for t in [
+        DispatchKeyEventType::KeyDown,
+        DispatchKeyEventType::Char,
+        DispatchKeyEventType::KeyUp,
+    ] {
+        let mut b = DispatchKeyEventParams::builder()
+            .r#type(t.clone())
+            .key("Enter")
+            .code("Enter")
+            .windows_virtual_key_code(13)
+            .native_virtual_key_code(13)
+            .modifiers(modifiers);
+        if t == DispatchKeyEventType::Char {
+            b = b.text("\r").unmodified_text("\r");
+        }
+        let cmd = match b.build() {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        if page.execute(cmd).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
 
 #[derive(Debug, serde::Deserialize)]
 struct PollState {
@@ -359,6 +550,21 @@ struct PollState {
     /// halaman lama/mock tanpa field ini tetap bisa diparse.
     #[serde(default)]
     images: Vec<String>,
+    /// Jumlah bubble asisten berisi teks (muse2api `_POLL_CHAT_JS`
+    /// `cnt`). Dipakai remedial kirim (D7): balasan baru = cnt naik.
+    #[serde(default)]
+    cnt: usize,
+    /// Jumlah SEMUA bubble asisten, termasuk yang teksnya kosong
+    /// (mis. balasan hanya gambar, D14). Dipakai D5: Done kosong
+    /// hanya sah bila ada bubble baru (`total` naik).
+    #[serde(default)]
+    total: usize,
+    /// Panjang teks yang masih di kotak composer (D7: remedial kirim).
+    #[serde(default)]
+    composer_len: usize,
+    /// 1200 karakter terakhir body (D7: deteksi stuck).
+    #[serde(default)]
+    tail: String,
 }
 
 /// Hasil fetch satu gambar di dalam halaman (D14).
@@ -582,6 +788,81 @@ async fn wait_ready(page: &Page, timeout: Duration) -> Result<(), UpstreamError>
     }
 }
 
+/// Tunggu hidrasi React selesai (D2 — port `_wait_ws_ready` muse2api,
+/// engine.py:749-770): poll tiap 100 ms sampai readyState complete
+/// DAN ada textarea DAN `data-hatch-shell-hydration-state` bernilai
+/// 'hydrated' DAN tidak ada teks 'Connecting...' DAN textarea tidak
+/// disabled. `false` = budget habis — pemanggil mengklasifikasi body
+/// (D1), BUKAN langsung memvonis sesi mati. Budget muse2api untuk
+/// login: 60 dtk.
+async fn wait_ws_ready(page: &Page, timeout: Duration) -> bool {
+    const WAIT_WS_READY_JS: &str = r#"(function(){
+        if (document.readyState !== 'complete') return 'loading';
+        if (!document.querySelector('textarea')) return 'no-ta';
+        var h = document.querySelector('[data-hatch-shell-hydration-state]');
+        if (h && h.getAttribute('data-hatch-shell-hydration-state') !== 'hydrated') return 'hydrating';
+        var b = document.body ? (document.body.innerText || '') : '';
+        if (b.indexOf('Connecting...') !== -1) return 'connecting';
+        if (document.querySelector('textarea').disabled) return 'input-disabled';
+        return 'ready';
+    })()"#;
+    let start = Instant::now();
+    loop {
+        let state = page
+            .evaluate(WAIT_WS_READY_JS)
+            .await
+            .map(|r| r.into_value::<String>().unwrap_or_default())
+            .unwrap_or_default();
+        if state == "ready" {
+            return true;
+        }
+        if start.elapsed() > timeout {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Akhiri percobaan karena halaman tidak mencapai keadaan siap (D1):
+/// baca body (1200 karakter), klasifikasikan seperti muse2api
+/// (login wall -> SessionDead; "Connecting..." -> PageNotReady;
+/// sisanya -> Timeout), tutup page. Hanya LoginWall yang boleh
+/// divonis mati — dua lainnya transien.
+async fn finish_page_load_failure(page: Page) -> BrowserChatResult {
+    let body = page
+        .evaluate("document.body ? document.body.innerText.slice(0,1200) : ''")
+        .await
+        .map(|r| r.into_value::<String>().unwrap_or_default())
+        .unwrap_or_default()
+        .to_lowercase();
+    let _ = page.close().await;
+    let outcome = match classify_page_body(&body) {
+        PageLoadClass::LoginWall => BrowserOutcome::SessionDead,
+        PageLoadClass::NotReady => BrowserOutcome::PageNotReady,
+        PageLoadClass::Timeout => BrowserOutcome::Timeout,
+    };
+    BrowserChatResult {
+        full_text: String::new(),
+        first_token_ms: None,
+        outcome,
+        thread_id: None,
+        images: Vec::new(),
+    }
+}
+
+/// Satu poll bubble (D6): baca state lewat POLL_JS. Dipakai untuk
+/// hitungan dasar sebelum kirim (D5/D7) dan di loop polling.
+async fn poll_once(page: &Page) -> Result<PollState, UpstreamError> {
+    match page.evaluate_function(POLL_JS).await {
+        Ok(r) => r.into_value::<PollState>().map_err(|_| {
+            UpstreamError::Browser(
+                "gagal membaca bubble jawaban (UI muse.ai mungkin berubah)".to_string(),
+            )
+        }),
+        Err(e) => Err(UpstreamError::Browser(format!("polling bubble gagal: {e}"))),
+    }
+}
+
 /// Satu percobaan chat penuh di browser: launch -> navigasi -> injeksi
 /// cookie -> reload -> isi prompt -> kirim -> polling delta.
 /// `tx` menerima BrowserEvent::Delta selama polling. Browser ditutup
@@ -658,16 +939,19 @@ async fn run_attempt(
         .map_err(|e| UpstreamError::Browser(format!("gagal membuka halaman: {e}")))?;
     wait_ready(&page, Duration::from_secs(30)).await?;
 
-    // 1. Injeksi cookie (per nama, per domain). Kegagalan satu cookie
-    //    tidak menggagalkan percobaan — dicatat sebagai warning (di mock
-    //    lokal, domain muse.ai memang tidak bisa di-set).
+    // 1. Injeksi cookie PER COOKIE (D9 — muse2api `_apply_cookies`,
+    //    engine.py:694-721): tiap (nama, domain) di-set sendiri; satu
+    //    gagal hanya dicatat (nama saja, TIDAK PERNAH nilai) dan tidak
+    //    menggagalkan yang lain. Bila NOL cookie berhasil, kembalikan
+    //    error — JANGAN lanjutkan percobaan tanpa sesi (dulu: satu
+    //    panggilan set_cookies untuk semua; satu Err -> lanjut tanpa
+    //    cookie sama sekali -> login wall -> SessionDead palsu).
     let pairs = split_cookie_header(cookie_header);
     let domains = cookie_domains_for(page_url);
     let expiry = TimeSinceEpoch::new(
         (chrono::Utc::now() + chrono::Duration::days(7)).timestamp() as f64,
     );
-    let mut injected = 0usize;
-    let mut params: Vec<CookieParam> = Vec::new();
+    let mut injected_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (name, value) in &pairs {
         for domain in &domains {
             let mut p = CookieParam::new(name.clone(), value.clone());
@@ -675,39 +959,46 @@ async fn run_attempt(
             p.path = Some("/".to_string());
             p.secure = Some(true);
             p.expires = Some(expiry.clone());
-            params.push(p);
-        }
-    }
-    if !params.is_empty() {
-        match page.set_cookies(params).await {
-            Ok(_) => injected = pairs.len(),
-            Err(e) => {
-                tracing::warn!("injeksi cookie ke browser gagal (sebagian): {e}");
+            match page.set_cookie(p).await {
+                Ok(_) => {
+                    injected_names.insert(name.as_str());
+                }
+                Err(e) => {
+                    tracing::warn!("injeksi cookie gagal (nama={name}, domain={domain}): {e}");
+                }
             }
         }
     }
+    let injected = injected_names.len();
     tracing::debug!("cookie diinjeksikan ke browser: {injected} nama");
+    if injected == 0 && !pairs.is_empty() {
+        let _ = page.close().await;
+        return Err(UpstreamError::Browser(
+            "injeksi cookie ke browser gagal semua — percobaan tidak dilanjutkan tanpa sesi"
+                .to_string(),
+        ));
+    }
 
     // 2. Reload supaya halaman termuat dengan sesi itu.
     page.reload().await
         .map_err(|e| UpstreamError::Browser(format!("gagal reload halaman: {e}")))?;
-    wait_ready(&page, Duration::from_secs(30)).await?;
 
-    // 3. Composer harus ada — bila tidak, sesi mati (login wall).
+    // 3. Tunggu hidrasi (D2 — 60 dtk, muse2api `login_wait`), lalu
+    // klasifikasikan bila tidak siap (D1). Dulu: cek `textarea`
+    // sekali, 0 dtk sesudah readyState complete — halaman yang belum
+    // ter-hidrasi langsung divonis sesi mati.
+    if !wait_ws_ready(&page, Duration::from_secs(60)).await {
+        return Ok(finish_page_load_failure(page).await);
+    }
+    // wait_ws_ready sudah memastikan ada textarea yang enabled — cek
+    // ulang defensif; bila hilang (balapan), klasifikasikan juga.
     let has_composer = page
         .evaluate("!!document.querySelector('textarea')")
         .await
         .map(|r| r.into_value::<bool>().unwrap_or(false))
         .unwrap_or(false);
     if !has_composer {
-        let _ = page.close().await;
-        return Ok(BrowserChatResult {
-            full_text: String::new(),
-            first_token_ms: None,
-            outcome: BrowserOutcome::SessionDead,
-            thread_id: None,
-            images: Vec::new(),
-        });
+        return Ok(finish_page_load_failure(page).await);
     }
 
     // 3b. Resolusi thread (D14): baca URL hasil navigasi/reload.
@@ -733,52 +1024,93 @@ async fn run_attempt(
         req.prompt_new
     };
 
-    // 4. Isi prompt (React setter; fallback type_str).
-    let set_ok = page
+    // 4. Fokus + klik nyata di composer, lalu isi prompt (D7 —
+    //    muse2api `_send`, engine.py:1155-1228).
+    let _ = page.evaluate(FOCUS_TEXTAREA_JS).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let rect = page
+        .evaluate(TEXTAREA_RECT_JS)
+        .await
+        .map(|r| r.into_value::<Point>().ok())
+        .ok()
+        .flatten();
+    let Some(rect) = rect else {
+        let _ = page.close().await;
+        return Err(UpstreamError::Browser(
+            "kotak chat tidak ditemukan (UI muse.ai mungkin berubah)".to_string(),
+        ));
+    };
+    cdp_mouse_click(&page, rect.x, rect.y).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Isi prompt lewat React setter; bila tidak ada yang menempel dan
+    // prompt pendek, fallback `Input.insertText` lalu setter lagi
+    // (muse2api — setter langsung <1 dtk untuk konteks panjang).
+    let mut set_len = page
         .evaluate(set_prompt_js(prompt))
         .await
-        .map(|r| r.into_value::<bool>().unwrap_or(false))
-        .unwrap_or(false);
-    if !set_ok {
-        let el = page
-            .find_element(COMPOSER_SELECTOR)
+        .map(|r| r.into_value::<usize>().unwrap_or(0))
+        .unwrap_or(0);
+    if set_len == 0 && prompt.len() < 500 {
+        let _ = page.execute(InsertTextParams::new(prompt)).await;
+        set_len = page
+            .evaluate(set_prompt_js(prompt))
             .await
-            .map_err(|e| UpstreamError::Browser(format!("composer tidak ditemukan: {e}")))?;
-        el.click()
-            .await
-            .map_err(|e| UpstreamError::Browser(format!("gagal fokus composer: {e}")))?;
-        el.type_str(prompt)
-            .await
-            .map_err(|e| UpstreamError::Browser(format!("gagal mengetik prompt: {e}")))?;
+            .map(|r| r.into_value::<usize>().unwrap_or(0))
+            .unwrap_or(0);
     }
+    let _ = set_len;
 
-    // 5. Klik Send (CDP click; fallback JS click; fallback Enter).
+    // Jumlah bubble agen SEBELUM kirim (D5/D7 — muse2api `base_agent`):
+    // balasan baru = cnt/total naik sesudah kirim.
+    let (base_agent_cnt, base_agent_total) = match poll_once(&page).await {
+        Ok(s) => (s.cnt, s.total),
+        Err(_) => (0, 0),
+    };
+
+    // 5. Klik Send (D8 — resolver muse2api, tunggu siap s.d. 3 dtk);
+    // fallback Ctrl+Enter lalu Enter via CDP nyata (D7).
+    let click_js = click_send_js();
     let mut sent = false;
-    if let Ok(btn) = page.find_element(SEND_BUTTON_SELECTOR).await {
-        if btn.click().await.is_ok() {
+    let send_deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < send_deadline {
+        let res = page
+            .evaluate(click_js.clone())
+            .await
+            .map(|r| r.into_value::<String>().unwrap_or_default())
+            .unwrap_or_default();
+        if res == "clicked" {
             sent = true;
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(80)).await;
     }
     if !sent {
-        sent = page
-            .evaluate(CLICK_SEND_JS)
-            .await
-            .map(|r| r.into_value::<bool>().unwrap_or(false))
-            .unwrap_or(false);
-    }
-    if !sent {
-        sent = page
-            .evaluate(PRESS_ENTER_JS)
-            .await
-            .map(|r| r.into_value::<bool>().unwrap_or(false))
-            .unwrap_or(false);
+        for modifiers in [1i64, 0i64] {
+            cdp_press_enter(&page, modifiers).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let empty = page
+                .evaluate("!(document.querySelector('textarea')||{value:''}).value")
+                .await
+                .map(|r| r.into_value::<bool>().unwrap_or(false))
+                .unwrap_or(false);
+            if empty {
+                sent = true;
+                break;
+            }
+        }
     }
     if !sent {
         let _ = page.close().await;
         return Err(UpstreamError::Browser(
-            "tombol Send tidak ditemukan (UI muse.ai mungkin berubah)".to_string(),
+            "tombol Send tidak ditemukan / prompt tidak terkirim (UI muse.ai mungkin berubah)"
+                .to_string(),
         ));
     }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // D4: jam token pertama + remedial kirim dihitung SEJAK KIRIM
+    // (muse2api `t_sent`), bukan sejak launch browser.
+    let sent_at = Instant::now();
 
     // 6. Polling bubble tiap 60 ms.
     let mut prev_text = String::new();
@@ -791,6 +1123,8 @@ async fn run_attempt(
     // antar poll (virtual list bisa me-render ulang bubble) — dedupe
     // + unduh baru terjadi saat Done.
     let mut seen_images: Vec<String> = Vec::new();
+    // D7: remedial kirim — sudah klik kirim ulang sekali atau belum.
+    let mut resent = false;
 
     loop {
         if started.elapsed() > chat_deadline {
@@ -804,19 +1138,11 @@ async fn run_attempt(
                 images: Vec::new(),
             });
         }
-        let state: PollState = match page.evaluate_function(POLL_JS).await {
-            Ok(r) => match r.into_value::<PollState>() {
-                Ok(s) => s,
-                Err(_) => {
-                    let _ = page.close().await;
-                    return Err(UpstreamError::Browser(
-                        "gagal membaca bubble jawaban (UI muse.ai mungkin berubah)".to_string(),
-                    ));
-                }
-            },
+        let state: PollState = match poll_once(&page).await {
+            Ok(s) => s,
             Err(e) => {
                 let _ = page.close().await;
-                return Err(UpstreamError::Browser(format!("polling bubble gagal: {e}")));
+                return Err(e);
             }
         };
         let text = state.text;
@@ -827,14 +1153,15 @@ async fn run_attempt(
             }
         }
 
-        // Token pertama?
+        // Token pertama? (D4: jam dihitung sejak kirim, bukan launch.)
         if first_token_ms.is_none() && !text.trim().is_empty() {
-            first_token_ms = Some(started.elapsed().as_millis() as u64);
+            first_token_ms = Some(sent_at.elapsed().as_millis() as u64);
         }
-        // Deadline token pertama (40 dtk): belum ada token sama sekali.
-        // Teks "Still sending"/"Connecting..." menandakan stuck (§1.4) —
-        // keduanya dipetakan ke Timeout (504) di sisi client.
-        if first_token_ms.is_none() && started.elapsed() > first_token_deadline {
+        // Deadline token pertama (40 dtk sejak kirim): belum ada token
+        // sama sekali. Teks "Still sending"/"Connecting..." menandakan
+        // stuck (§1.4) — keduanya dipetakan ke Timeout (504) di sisi
+        // client.
+        if first_token_ms.is_none() && sent_at.elapsed() > first_token_deadline {
             if is_stuck_text(&text) {
                 tracing::warn!("browser chat: token pertama tidak datang, teks stuck terdeteksi");
             }
@@ -909,41 +1236,82 @@ async fn run_attempt(
             });
         }
 
-        // Selesai? (§1.4 langkah 5)
-        if text.len() == last_len {
-            unchanged_polls += 1;
+        // D7: remedial kirim (muse2api, engine.py:1381-1395) — 25 dtk
+        // sesudah kirim belum ada bubble baru dan prompt masih di
+        // kotak = pesan tidak terkirim: klik kirim sekali lagi. Bila
+        // sesudah 60 dtk masih belum terkirim -> Timeout (client
+        // boleh coba lagi; pin TIDAK dimajukan — sesi belum terbukti
+        // mati, lihat catatan D7 di laporan).
+        let has_new_bubble = state.total > base_agent_total;
+        if state.cnt == base_agent_cnt && state.composer_len > 0 {
+            if sent_at.elapsed() > Duration::from_secs(25) && !resent {
+                resent = true;
+                tracing::warn!(
+                    "browser chat: prompt masih di kotak sesudah 25 dtk, klik kirim sekali lagi"
+                );
+                let _ = page.evaluate(click_send_js()).await;
+            } else if sent_at.elapsed() > Duration::from_secs(60) {
+                let thread_id = current_thread_id(&page).await;
+                let _ = page.close().await;
+                return Ok(BrowserChatResult {
+                    full_text,
+                    first_token_ms,
+                    outcome: BrowserOutcome::Timeout,
+                    thread_id,
+                    images: Vec::new(),
+                });
+            }
+        }
+        // D7: "Still sending / Delivery not confirmed" sesudah 30 dtk
+        // tanpa bubble baru = pesan tidak sampai ke backend.
+        if sent_at.elapsed() > Duration::from_secs(30)
+            && state.cnt == base_agent_cnt
+            && is_stuck_text(&state.tail)
+        {
+            tracing::warn!("browser chat: pesan tidak sampai ke backend (Still sending)");
+            let thread_id = current_thread_id(&page).await;
+            let _ = page.close().await;
+            return Ok(BrowserChatResult {
+                full_text,
+                first_token_ms,
+                outcome: BrowserOutcome::Timeout,
+                thread_id,
+                images: Vec::new(),
+            });
+        }
+
+        // Selesai? (§1.4 langkah 5) — D5: HANYA sesudah token pertama
+        // atau bubble agen baru. Tanpa keduanya, "selesai" hanyalah
+        // halaman yang belum mulai (dulu: Done kosong dikembalikan
+        // sebagai sukses — chat "tidak balas"). Balasan hanya gambar
+        // (teks kosong, bubble baru ada) tetap sah -> finish_done
+        // mengunduh gambarnya.
+        if first_token_ms.is_some() || has_new_bubble {
+            if text.len() == last_len {
+                unchanged_polls += 1;
+            } else {
+                unchanged_polls = 0;
+                last_len = text.len();
+            }
+            let done = (!state.stop_visible && unchanged_polls >= 3)
+                || (state.stop_visible && unchanged_polls >= 80);
+            if done {
+                let result = finish_done(
+                    &page,
+                    full_text,
+                    first_token_ms,
+                    req.capture_images,
+                    &seen_images,
+                )
+                .await;
+                let _ = page.close().await;
+                return Ok(result);
+            }
         } else {
+            // Belum ada tanda jawaban — teks kosong yang "stabil"
+            // bukan bukti selesai; reset penghitung.
             unchanged_polls = 0;
             last_len = text.len();
-        }
-        let done = (!state.stop_visible && unchanged_polls >= 3)
-            || (state.stop_visible && unchanged_polls >= 80);
-        if done && first_token_ms.is_some() {
-            let result = finish_done(
-                &page,
-                full_text,
-                first_token_ms,
-                req.capture_images,
-                &seen_images,
-            )
-            .await;
-            let _ = page.close().await;
-            return Ok(result);
-        }
-        // Belum ada token tapi tombol Stop sudah hilang + teks stabil:
-        // jawaban kosong / langsung selesai. Gambar saja (tanpa teks)
-        // tetap mungkin — finish_done tetap mengunduhnya.
-        if done && first_token_ms.is_none() {
-            let result = finish_done(
-                &page,
-                full_text,
-                first_token_ms,
-                req.capture_images,
-                &seen_images,
-            )
-            .await;
-            let _ = page.close().await;
-            return Ok(result);
         }
 
         tokio::time::sleep(Duration::from_millis(60)).await;
@@ -953,6 +1321,65 @@ async fn run_attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn klasifikasi_body_halaman() {
+        // Login wall -> mati (satu-satunya bukti eksplisit).
+        assert_eq!(
+            classify_page_body("please log in to continue"),
+            PageLoadClass::LoginWall
+        );
+        assert_eq!(
+            classify_page_body("sign in with google"),
+            PageLoadClass::LoginWall
+        );
+        assert_eq!(
+            classify_page_body("create an account to chat"),
+            PageLoadClass::LoginWall
+        );
+        assert_eq!(classify_page_body("请登录"), PageLoadClass::LoginWall);
+        assert_eq!(
+            classify_page_body("use another account"),
+            PageLoadClass::LoginWall
+        );
+        // "Connecting..." menang atas segalanya (transien) — urutan
+        // muse2api: halaman yang masih connecting TIDAK BOLEH divonis
+        // mati walau ada kata login di body-nya.
+        assert_eq!(
+            classify_page_body("connecting... please log in"),
+            PageLoadClass::NotReady
+        );
+        assert_eq!(
+            classify_page_body("connecting..."),
+            PageLoadClass::NotReady
+        );
+        // Sisanya timeout biasa — bukan bukti sesi mati.
+        assert_eq!(classify_page_body(""), PageLoadClass::Timeout);
+        assert_eq!(
+            classify_page_body("something went wrong"),
+            PageLoadClass::Timeout
+        );
+    }
+
+    #[test]
+    fn resolver_tombol_kirim_memuat_pola_muse2api() {
+        // Port _SEND_BUTTON_JS: testid + aria-label + innerText,
+        // dengan pengecualian nav/aside/bubble.
+        assert!(SEND_BUTTON_JS.contains("hatch-composer-send-button"));
+        assert!(SEND_BUTTON_JS.contains("composer-send-button"));
+        assert!(SEND_BUTTON_JS.contains("aria-label"));
+        assert!(SEND_BUTTON_JS.contains("chat-user-bubble"));
+        assert!(SEND_BUTTON_JS.contains("hatch-chat-groupable-bubble"));
+        let click = click_send_js();
+        assert!(click.contains("no-button"));
+        assert!(click.contains("disabled"));
+        assert!(click.contains("clicked"));
+        // POLL_JS: scrollable terbesar + scope chat-scroll + Stop
+        // multi-sinyal + field D7.
+        assert!(POLL_JS.contains("hatch-chat-scroll"));
+        assert!(POLL_JS.contains("aria-label*=\"Stop\""));
+        assert!(POLL_JS.contains("composer_len"));
+    }
 
     #[test]
     fn thread_id_dari_url() {

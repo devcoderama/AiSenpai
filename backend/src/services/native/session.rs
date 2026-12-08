@@ -145,6 +145,19 @@ pub async fn probe_once(
     }
 }
 
+/// Apakah VM perlu dibangunkan (D3a — muse2api `renew_session_http`,
+/// engine.py:650: `if wake_vm and vm_id and vm_state != "DISABLED"`):
+/// wake bila ada vm_id dan vm_state BUKAN "DISABLED" — TERMASUK saat
+/// vm_state tidak ada (None/UNKNOWN). Dulu: vm_state None tidak pernah
+/// di-wake, padahal itu justru keadaan VM yang belum diketahui
+/// (screenshot "Uji sesi: HIDUP (vm_state=UNKNOWN)" = tidak pernah
+/// di-wake). Wake pada VM yang sudah RUNNING pun tidak apa-apa
+/// (muse2api melakukannya juga — wake call idempotent, lalu
+/// verifikasi ulang /api/session).
+pub fn needs_wake(vm_id: Option<&str>, vm_state: Option<&str>) -> bool {
+    vm_id.is_some_and(|id| !id.is_empty()) && vm_state != Some("DISABLED")
+}
+
 /// Probe sesi lengkap: GET /api/session; bila sesi hidup tapi VM belum
 /// RUNNING (dan bukan DISABLED), panggil POST /api/hatch/vm/wake lalu
 /// verifikasi ulang dengan GET /api/session (§1.2 desain).
@@ -158,12 +171,7 @@ pub async fn probe_session(
     if !probe.alive {
         return probe;
     }
-    let needs_wake = probe.vm_id.is_some()
-        && probe
-            .vm_state
-            .as_deref()
-            .is_some_and(|s| s != "RUNNING" && s != "DISABLED");
-    if !needs_wake {
+    if !needs_wake(probe.vm_id.as_deref(), probe.vm_state.as_deref()) {
         return probe;
     }
     let vm_id = probe.vm_id.clone().unwrap_or_default();
@@ -198,4 +206,26 @@ pub async fn probe_session(
     probe.set_cookies.extend(recheck.set_cookies);
     probe.error = recheck.error;
     probe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_dibutuhkan_bila_vm_state_tidak_diketahui() {
+        // D3a — muse2api wake kecuali DISABLED, termasuk vm_state None.
+        assert!(needs_wake(Some("vm-1"), None));
+        assert!(needs_wake(Some("vm-1"), Some("UNKNOWN")));
+        assert!(needs_wake(Some("vm-1"), Some("STOPPED")));
+        // muse2api juga wake saat RUNNING (wake idempotent + verifikasi
+        // ulang) — samakan, jangan mengira RUNNING = tidak butuh wake.
+        assert!(needs_wake(Some("vm-1"), Some("RUNNING")));
+        // DISABLED saja yang dilewati; tanpa vm_id tidak ada yang
+        // dibangunkan.
+        assert!(!needs_wake(Some("vm-1"), Some("DISABLED")));
+        assert!(!needs_wake(None, None));
+        assert!(!needs_wake(None, Some("STOPPED")));
+        assert!(!needs_wake(Some(""), Some("STOPPED")));
+    }
 }

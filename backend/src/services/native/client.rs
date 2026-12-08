@@ -396,6 +396,9 @@ impl NativeClient {
                     Some("kuota akun upstream habis".to_string())
                 }
                 BrowserOutcome::SessionDead => Some("sesi mati (login gagal di browser)".to_string()),
+                BrowserOutcome::PageNotReady => {
+                    Some("halaman muse.ai belum siap (timeout hidrasi)".to_string())
+                }
                 BrowserOutcome::Timeout => {
                     Some("token pertama tidak datang dalam batas waktu".to_string())
                 }
@@ -453,6 +456,11 @@ impl NativeClient {
         let mut current = plan.start_cookie;
         let mut tried: Vec<Uuid> = Vec::new();
         let mut last_failure: Option<UpstreamError> = None;
+        // D3(b): probe pra-chat dipaksa jalan bila percobaan browser
+        // sebelumnya berakhir SessionDead/Timeout/PageNotReady — bukan
+        // hanya bila last_checked_at basi >10 mnt (health check tiap
+        // 15 mnt sering membuat probe tidak jalan sebelum chat).
+        let mut force_probe = false;
         // Id thread yang dipakai attempt ini (D14): mulai dari yang
         // tersimpan, diperbarui saat browser melaporkan id baru
         // (redirect / thread baru terbentuk) — attempt fallback
@@ -541,11 +549,14 @@ impl NativeClient {
                 }
             };
 
-            // Session probe bila basi (>10 menit sejak cek terakhir).
+            // Session probe bila basi (>10 menit sejak cek terakhir)
+            // ATAU dipaksa (D3b — percobaan browser sebelumnya gagal).
             let stale = meta
                 .last_checked_at
                 .map(|t| chrono::Utc::now() - t > chrono::Duration::seconds(SESSION_PROBE_STALE_SECS))
-                .unwrap_or(true);
+                .unwrap_or(true)
+                || force_probe;
+            force_probe = false;
             if stale {
                 let client = reqwest::Client::new();
                 let probe = probe_session(
@@ -555,7 +566,21 @@ impl NativeClient {
                     &header,
                 )
                 .await;
-                if !probe.alive {
+                if probe.alive {
+                    // D3(b): probe hidup ikut menyegarkan
+                    // last_checked_at (dulu probe pra-chat yang hidup
+                    // tidak menulis apa pun, jadi probe yang sama
+                    // terulang di chat berikutnya) + menerapkan wake
+                    // (D3a — probe_session sudah wake bila perlu).
+                    let _ = cookies::update_cookie_health(
+                        &self.pool,
+                        current,
+                        Some("active"),
+                        None,
+                        probe.rotation_noted,
+                    )
+                    .await;
+                } else {
                     let (status, _) = if probe.http_status == Some(401) {
                         ("dead", "sesi mati (401 dari muse.ai)")
                     } else if probe.http_status == Some(403)
@@ -800,6 +825,8 @@ impl NativeClient {
                     last_failure = Some(UpstreamError::SessionDead(
                         "Sesi upstream mati.".to_string(),
                     ));
+                    // D3(b): percobaan berikutnya dipaksa probe dulu.
+                    force_probe = true;
                     if !yielded_any {
                         match self.advance(&plan, current, &mut tried).await {
                             Some(next) => {
@@ -813,6 +840,35 @@ impl NativeClient {
                         .send(sse_error_line("session_dead", "Sesi upstream mati."))
                         .await;
                     self.advance_pin_only(&plan, current).await;
+                    return;
+                }
+                BrowserOutcome::PageNotReady => {
+                    // D1: halaman belum siap — transien, BUKAN bukti
+                    // sesi mati. JANGAN menulis status dead (inilah
+                    // yang dulu membunuh cookie hidup); fallback ke
+                    // cookie berikutnya seperti SessionDead, tapi
+                    // tanpa update_cookie_health. Error akhir dipetakan
+                    // ke "timeout" (seperti Timeout).
+                    last_failure = Some(UpstreamError::Timeout(
+                        "Halaman muse.ai belum siap (timeout hidrasi).".to_string(),
+                    ));
+                    // D3(b): percobaan berikutnya dipaksa probe dulu.
+                    force_probe = true;
+                    if !yielded_any {
+                        match self.advance(&plan, current, &mut tried).await {
+                            Some(next) => {
+                                current = next;
+                                continue;
+                            }
+                            None => break,
+                        }
+                    }
+                    let _ = tx
+                        .send(sse_error_line(
+                            "timeout",
+                            "Upstream tidak merespons dalam batas waktu.",
+                        ))
+                        .await;
                     return;
                 }
                 BrowserOutcome::Timeout => {
