@@ -4,6 +4,8 @@ pub mod cookie_header;
 pub mod guest;
 pub mod limits;
 pub mod mail;
+pub mod media_intent;
+pub mod muse2api_media;
 pub mod native;
 pub mod tokopay;
 pub mod upstream;

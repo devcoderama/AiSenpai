@@ -31,6 +31,8 @@ use super::AppState;
 use crate::error::{AppError, AppResult};
 use crate::middleware::guest as guest_mw;
 use crate::models;
+use crate::services::media_intent::{self, MediaKind};
+use crate::services::muse2api_media::{MediaProgress, Muse2ApiMedia};
 use crate::services::{guest as guest_svc, limits, upstream};
 use crate::services::uploads as up;
 use crate::tokens;
@@ -58,6 +60,10 @@ pub struct ChatRequest {
     pub attachments: Vec<Uuid>,
     #[serde(default = "default_true")]
     pub stream: bool,
+    /// Locale client (id/en/ja/ko/zh/es) — dipakai teks balasan/error
+    /// jalur media (v1). Kosong -> "id".
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -395,7 +401,6 @@ pub async fn chat(
         },
     };
 
-    // 9. Panggil upstream + teruskan jawaban ke client.
     let save_ctx = Arc::new(SaveContext {
         pool: state.pool.clone(),
         conversation_id: conversation.id,
@@ -405,6 +410,32 @@ pub async fn chat(
         attempt_id: ctx.attempt_id,
         upstream: state.upstream.clone(),
     });
+
+    // 8b. Niat media (v1): pesan user TERAKHIR meminta dibuatkan
+    //     gambar/video (dan tanpa lampiran) -> alihkan ke task API media
+    //     muse2api, JANGAN panggil chat teks. Semua pemeriksaan di atas
+    //     (limit pesan, jatah tamu, kuota mingguan) sudah jalan sebelum
+    //     generate. Mode native: media_client None -> jatuh ke chat teks
+    //     biasa (task API media hanya ada di muse2api).
+    let locale = req.locale.clone().unwrap_or_else(|| "id".to_string());
+    let last_user_text = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.clone());
+    let intent = last_user_text
+        .as_deref()
+        .and_then(|t| media_intent::detect_media_intent(t, !req.attachments.is_empty()));
+    if let Some(intent) = intent {
+        if let Some(media) = state.upstream.media_client(state.config.upload_dir.clone()) {
+            return media_chat_response(&save_ctx, &ctx, &media, &intent, &locale, req.stream)
+                .await
+                .map(|r| r.into_response());
+        }
+    }
+
+    // 9. Panggil upstream + teruskan jawaban ke client.
     if req.stream {
         Ok(
             stream_chat_response(
@@ -573,6 +604,252 @@ async fn attach_assistant_images(ctx: &SaveContext, message_id: Uuid) {
     if let Err(e) = tx.commit().await {
         tracing::warn!("gambar balasan: gagal commit kaitan: {e}");
     }
+}
+
+/// Kaitkan SATU hasil generate media (v1 muse2api) ke pesan asisten
+/// yang baru disimpan. Pola sama seperti attach_assistant_images
+/// (D14) — kegagalan kaitan hanya dicatat log (teks sudah tersimpan).
+async fn attach_generated_media(ctx: &SaveContext, message_id: Uuid, upload_id: Uuid) {
+    let row = match models::find_upload(&ctx.pool, upload_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            tracing::warn!("media generate: upload {upload_id} tidak ditemukan (di-skip)");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!("media generate: gagal memuat upload {upload_id}: {e}");
+            return;
+        }
+    };
+    let mut tx = match ctx.pool.begin().await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("media generate: gagal membuka transaksi: {e}");
+            return;
+        }
+    };
+    if let Err(e) = models::link_attachments(&mut tx, message_id, &[row]).await {
+        tracing::warn!("media generate: gagal mengaitkan {upload_id}: {e}");
+        return;
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!("media generate: gagal commit kaitan: {e}");
+    }
+}
+
+/// Jalur media (v1): generate gambar/video lewat task API muse2api,
+/// lalu simpan pesan asisten berisi teks balasan singkat + lampiran
+/// media (web merender galeri dari GET conversation sesudah stream).
+/// Stream: event `media_progress` tiap poll (~2 dtk, heartbeat) +
+/// delta teks balasan/error + `[DONE]`. Teks balasan SELALU dikirim
+/// sebagai delta — supaya web tidak menganggap stream kosong dan
+/// menjalankan fallback non-stream (yang akan men-generate DUA KALI).
+/// Gagal: pesan asisten berisi teks error lokal, tanpa lampiran —
+/// chat tidak pernah gantung/crash karena media.
+async fn media_chat_response(
+    save_ctx: &Arc<SaveContext>,
+    ctx: &upstream::ChatContext,
+    media: &Muse2ApiMedia,
+    intent: &media_intent::MediaIntent,
+    locale: &str,
+    stream: bool,
+) -> AppResult<Response> {
+    if !stream {
+        return media_chat_once(save_ctx, ctx, media, intent, locale).await;
+    }
+    let (tx, rx) = mpsc::channel::<Event>(32);
+    let save_ctx2 = Arc::clone(save_ctx);
+    let media2 = media.clone();
+    let intent2 = intent.clone();
+    let locale2 = locale.to_string();
+    let user_id = ctx.user_id;
+    let guest_device = ctx.guest_device_id.clone();
+    let attempt_id = ctx.attempt_id;
+    tokio::spawn(async move {
+        // Event pertama: id conversation (sama seperti stream teks).
+        if tx
+            .send(Event::default().event("meta").data(format!(
+                "{{\"conversation_id\":\"{}\"}}",
+                save_ctx2.conversation_id
+            )))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        // Progres: kirim bila nilai berubah ATAU sudah 5 dtk sejak
+        // kirim terakhir (heartbeat). Event pertama selalu terkirim.
+        let mut last_sent = std::time::Instant::now() - std::time::Duration::from_secs(10);
+        let mut last_pct: Option<u32> = None;
+        let on_progress = |p: MediaProgress| {
+            let now = std::time::Instant::now();
+            if p.progress != last_pct
+                || now.duration_since(last_sent) >= std::time::Duration::from_secs(5)
+            {
+                last_pct = p.progress;
+                last_sent = now;
+                let data = serde_json::json!({
+                    "type": "media_progress",
+                    "kind": p.kind.as_str(),
+                    "progress": p.progress,
+                });
+                let _ = tx.try_send(
+                    Event::default()
+                        .event("media_progress")
+                        .data(data.to_string()),
+                );
+            }
+        };
+        let kind = intent2.kind;
+        let result = match kind {
+            MediaKind::Image => {
+                media2
+                    .generate_image(
+                        &save_ctx2.pool,
+                        &intent2,
+                        attempt_id,
+                        user_id,
+                        guest_device.as_deref(),
+                        on_progress,
+                    )
+                    .await
+            }
+            MediaKind::Video => {
+                media2
+                    .generate_video(
+                        &save_ctx2.pool,
+                        &intent2,
+                        attempt_id,
+                        user_id,
+                        guest_device.as_deref(),
+                        on_progress,
+                    )
+                    .await
+            }
+        };
+        // Simpan pesan asisten (sukses: teks balasan + kaitan media;
+        // gagal: teks error lokal, tanpa lampiran), lalu kirim teksnya
+        // sebagai delta supaya stream tidak dianggap kosong.
+        let text: String = match &result {
+            Ok(generated) => {
+                tracing::info!(
+                    "media generate selesai ({kind:?}): {} ({} byte, {})",
+                    generated.filename,
+                    generated.size,
+                    generated.mime
+                );
+                let reply = media_intent::reply_text(&kind, &locale2);
+                let est = tokens::estimate_tokens(reply);
+                match save_assistant_message(&save_ctx2, reply, est).await {
+                    Ok(Some(mid)) => {
+                        attach_generated_media(&save_ctx2, mid, generated.upload_id).await;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!("media generate: gagal simpan balasan: {e:?}");
+                    }
+                }
+                reply.to_string()
+            }
+            Err(e) => {
+                tracing::warn!("media generate gagal ({kind:?}): {e}");
+                let text = media_intent::failure_text(e.to_failure(), &kind, &locale2);
+                let est = tokens::estimate_tokens(text);
+                if let Err(e2) = save_assistant_message(&save_ctx2, text, est).await {
+                    tracing::error!("media generate: gagal simpan pesan error: {e2:?}");
+                }
+                text.to_string()
+            }
+        };
+        let delta = serde_json::json!({
+            "choices": [{ "delta": { "content": text } }],
+        });
+        let _ = tx
+            .send(Event::default().data(delta.to_string()))
+            .await;
+        let _ = tx.send(Event::default().data("[DONE]")).await;
+    });
+    let event_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|item| (Ok::<Event, std::convert::Infallible>(item), rx))
+    });
+    Ok(Sse::new(event_stream).into_response())
+}
+
+/// Jalur media non-stream (stream=false): generate sinkron, simpan
+/// pesan asisten + kaitan media, balas JSON (bentuk sama seperti
+/// non-stream teks + `attachments` + `conversation_id`).
+async fn media_chat_once(
+    save_ctx: &Arc<SaveContext>,
+    ctx: &upstream::ChatContext,
+    media: &Muse2ApiMedia,
+    intent: &media_intent::MediaIntent,
+    locale: &str,
+) -> AppResult<Response> {
+    let kind = intent.kind;
+    let result = match kind {
+        MediaKind::Image => {
+            media
+                .generate_image(
+                    &save_ctx.pool,
+                    intent,
+                    ctx.attempt_id,
+                    ctx.user_id,
+                    ctx.guest_device_id.as_deref(),
+                    |_| {},
+                )
+                .await
+        }
+        MediaKind::Video => {
+            media
+                .generate_video(
+                    &save_ctx.pool,
+                    intent,
+                    ctx.attempt_id,
+                    ctx.user_id,
+                    ctx.guest_device_id.as_deref(),
+                    |_| {},
+                )
+                .await
+        }
+    };
+    let (text, upload_id) = match result {
+        Ok(generated) => (
+            media_intent::reply_text(&kind, locale).to_string(),
+            Some(generated.upload_id),
+        ),
+        Err(e) => {
+            tracing::warn!("media generate gagal ({kind:?}): {e}");
+            (
+                media_intent::failure_text(e.to_failure(), &kind, locale).to_string(),
+                None,
+            )
+        }
+    };
+    let est = tokens::estimate_tokens(&text);
+    let saved_id = save_assistant_message(save_ctx, &text, est).await?;
+    let mut attachments: Vec<models::AttachmentMeta> = Vec::new();
+    if let (Some(mid), Some(uid)) = (saved_id, upload_id) {
+        attach_generated_media(save_ctx, mid, uid).await;
+        let atts =
+            models::list_attachments_for_messages(&save_ctx.pool, std::slice::from_ref(&mid))
+                .await?;
+        attachments = atts.get(&mid).cloned().unwrap_or_default();
+    }
+    let usage = json!({
+        "prompt_tokens": save_ctx.prompt_tokens,
+        "completion_tokens": est,
+        "total_tokens": save_ctx.prompt_tokens + est,
+        "note": "Token adalah estimasi AiSenpai, bukan hitungan resmi upstream."
+    });
+    Ok(Json(json!({
+        "choices": [{ "message": { "role": "assistant", "content": text } }],
+        "conversation_id": save_ctx.conversation_id.to_string(),
+        "attachments": attachments,
+        "usage": usage,
+    }))
+    .into_response())
 }
 
 /// Streaming: teruskan tiap baris SSE upstream ke client lewat channel,

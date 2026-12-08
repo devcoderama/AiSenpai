@@ -76,6 +76,10 @@ export const es: Dict = {
 		attachDownload: 'Descargar',
 		attachViewFull: 'Ver a tamaño completo',
 		typing: 'AiSenpai está escribiendo…',
+		generatingImage: (pct: number | null) =>
+			pct === null ? 'Generando imagen…' : `Generando imagen… ${pct}%`,
+		generatingVideo: (pct: number | null) =>
+			pct === null ? 'Generando vídeo…' : `Generando vídeo… ${pct}%`,
 		copyMessage: 'Copiar',
 		share: 'Compartir',
 		linkCopied: 'Enlace copiado',

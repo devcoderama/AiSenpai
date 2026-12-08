@@ -76,6 +76,10 @@ export const zh: Dict = {
 		attachDownload: '下载',
 		attachViewFull: '查看完整尺寸',
 		typing: 'AiSenpai 正在输入…',
+		generatingImage: (pct: number | null) =>
+			pct === null ? '正在生成图片…' : `正在生成图片… ${pct}%`,
+		generatingVideo: (pct: number | null) =>
+			pct === null ? '正在生成视频…' : `正在生成视频… ${pct}%`,
 		copyMessage: '复制',
 		share: '分享',
 		linkCopied: '链接已复制',

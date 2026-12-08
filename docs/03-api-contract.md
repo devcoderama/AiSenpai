@@ -156,8 +156,97 @@ Request:
   mengembalikan `"attachments"` pada pesan asisten juga (maks 5
   gambar/balasan, `kind=image`, ≤10 MB/gambar; gagal/oversize
   di-skip tanpa menggagalkan chat). Web merendernya di galeri
-  bubble asisten (snippet `attGallery`). **Mode muse2api tetap
-  text-only**: pesan asisten tidak pernah membawa lampiran.
+  bubble asisten (snippet `attGallery`). **Mode muse2api — chat teks
+  tetap text-only**, TAPI sejak v1 media (di bawah) pesan asisten
+  BISA membawa lampiran hasil generate (gambar/video dari task API
+  muse2api, bukan dari chat teks).
+
+### Generate media — gambar/video lewat task API muse2api (v1, 8 Des 2026)
+
+> ✅ TERIMPLEMENTASI (lokal, belum push/deploy). Jalan di mode
+> muse2api (default produksi) — TANPA cutover native. Endpoint chat
+> muse2api memang text-only, tapi muse2api punya task API media penuh
+> (diteliti dari repo `devcoderama/muse2api` + bentuk task ASLI Rams
+> 8 Des 11:22 WIB: Shiba cyberpunk 22,9 dtk, 1:1,
+> `POST /v1/images/tasks` → 202 queued → polling →
+> `/v1/media/*.webp` 509 KB).
+
+- **Deteksi niat** — di `POST /api/chat`, SEBELUM upstream text chat,
+  dari pesan user TERAKHIR (tanpa lampiran; pesan berlampiran = bukan
+  media v1 — edit dari lampiran adalah follow-up). Konservatif:
+  ambigu → chat biasa. Pemicu gambar: "buatkan/buat/buatin gambar |
+  foto | ilustrasi | lukisan | kartun | poster | logo | sketsa",
+  "gambarkan", "generate image", "draw …". Pemicu video (dicek dulu):
+  "buatkan/buat/buatin video | klip | film", "generate video". Negatif
+  (bukan media): "jelaskan gambar ini", "deskripsikan…", "apa itu…",
+  "ceritakan…", "bagaimana cara…" — membahas media ≠ meminta dibuatkan.
+  Pemicu tanpa subjek ("buatkan gambar" saja) → chat biasa. Kata benda
+  desain (logo/poster/kartun/ilustrasi/lukisan/sketsa) dipertahankan di
+  prompt ("buatkan logo kopi" → prompt "logo kopi sederhana"); kata
+  generik (gambar/foto/video) dibuang. Ukuran dari pesan: "16:9" /
+  "landscape" → 16:9, "9:16" / "portrait" / "vertikal" → 9:16, default
+  gambar 1:1. Video: "5/6/8/10 detik" → durasi itu, default 5 dtk 9:16.
+  v1 HANYA text-to-image + text-to-video.
+- **Alur** — niat media → JANGAN panggil upstream text chat. Backend
+  (`services/muse2api_media.rs`, pakai ulang base_url + `MUSE2API_KEY`
+  dari client chat — tanpa config baru): `POST {base}/v1/images/tasks`
+  Bearer, body `{prompt, model:"muse-image", n:1, size,
+  response_format:"url"}` → 202 task id; polling
+  `GET /v1/images/tasks/{id}` tiap ~2 dtk sampai completed/failed
+  (timeout gambar 300 dtk); selesai → unduh
+  `GET {base}/v1/media/{filename}` (tanpa auth) → sniff MIME harus
+  `image/*`, maks 10 MB → simpan via `models::create_upload`
+  (`kind=image`, pola D14: file di disk bernama UUID polos). Video:
+  `POST /v1/videos` → polling `GET /v1/videos/{task_id}` (timeout
+  600 dtk) → `GET /v1/videos/{task_id}/content` (Bearer) atau
+  `/v1/media/{filename}` → sniff `video/*`, maks 100 MB →
+  `kind=video`. `Idempotency-Key` = `attempt_id` D14 (satu attempt =
+  satu generate, retry tidak dobel). Perhatian: jawaban buat task
+  muse2api mengirim `id` DAN `task_id` sekaligus — JANGAN pakai alias
+  serde (keduanya terisi = error "duplicate field"); baca keduanya
+  sebagai `Option` lalu pilih yang ada.
+- **Balasan** — pesan asisten berisi teks balasan singkat + lampiran
+  media (pesan user tersimpan normal). Teks dari `locale` di
+  `ChatRequest` (web kirim `$lang`; kosong → "id"), tabel kecil bawaan
+  6 bahasa: "Ini gambarnya." / "Ini videonya." (+ padanan ja/ko/zh/es).
+  Gagal → pesan asisten berisi teks error lokal (6 bahasa), tanpa
+  lampiran: antrean penuh (429 saat buat task) → "Antrean pembuatan
+  gambar sedang penuh. Coba lagi sebentar lagi."; task failed /
+  balasan tak terduga / file tidak valid → "Maaf, gambar tidak bisa
+  dibuat. Coba lagi."; timeout → "Pembuatan gambar memakan waktu
+  terlalu lama. Coba lagi."; 401/403 → "Layanan media sedang
+  bermasalah, admin sedang memperbaikinya." Chat TIDAK PERNAH gantung
+  / crash karena media. Pemeriksaan kuota/limit yang SUDAH ADA di jalur
+  chat (batas pesan, jatah tamu 5/30 mnt, kuota mingguan) jalan SEBELUM
+  generate; pemakaian token dihitung dari estimasi teks balasan
+  (pendek) seperti chat biasa.
+- **SSE progres (kontrak baru)** — selama polling, stream mengirim
+  event bernama (selain `meta` + delta teks):
+  ```
+  event: media_progress
+  data: {"type":"media_progress","kind":"image","progress":45}
+  ```
+  `progress` = 0–100 dari status task upstream, `null` bila belum ada
+  info; dikirim tiap poll (~2 dtk, juga sebagai heartbeat agar koneksi
+  tidak mati — gambar sampai 300 dtk). Web merender indikator
+  "Membuat gambar… 45%" + bilah progres di area balasan
+  (`onMediaProgress` di `api.ts`, `.media-progress` di `ChatRoom`).
+  Teks balasan SELALU dikirim juga sebagai delta teks biasa sebelum
+  `[DONE]` — supaya web tidak menganggap stream kosong dan menjalankan
+  fallback non-stream (yang akan men-generate DUA KALI). Sesudah
+  stream selesai, web memuat ulang `GET /api/conversations/:id`
+  supaya galeri lampiran asisten tampil (pesan lokal streaming tidak
+  membawa lampiran). Non-stream (`stream:false`) membalas JSON bentuk
+  chat biasa + `"attachments": [...]` + `"conversation_id"`.
+- **Mode native**: task API media hanya ada di muse2api — di mode
+  native, niat media jatuh ke chat teks biasa (tanpa crash/gantung).
+- **Keputusan terbuka (BUKAN dibangun, follow-up untuk Rams)**:
+  kuota media khusus per role (free/VIP) — saat ini media ikut limit
+  chat yang ada (batas pesan + jatah tamu + kuota mingguan dari
+  estimasi teks balasan). Edit gambar dari lampiran (image-to-image)
+  juga follow-up, bukan v1.
+- **TIDAK ada migrasi DB** (tabel `uploads` / `message_attachments`
+  sudah ada). TIDAK ada perubahan installer.
 
 ### Lampiran — `POST /api/uploads` dan `GET /api/uploads/:id`
 

@@ -43,6 +43,8 @@
 	let conversationId = $state<string | null>(null);
 	let input = $state('');
 	let streaming = $state(false);
+	/** Progres generate media (v1) selama streaming — null = chat teks biasa. */
+	let mediaProgress = $state<{ kind: 'image' | 'video'; progress: number | null } | null>(null);
 	let loading = $state(false);
 	let error = $state('');
 	let usage = $state<Usage | null>(null);
@@ -278,6 +280,20 @@
 		}
 	}
 
+	/** Muat ulang conversation aktif TANPA indikator loading — dipakai
+		sesudah stream media selesai, supaya lampiran hasil generate
+		(gambar/video asisten) muncul di galeri. Gagal muat = biarkan
+		tampilan lokal (teks balasan sudah tampil); jangan hapus pesan. */
+	async function refreshCurrentConversation() {
+		if (!conversationId) return;
+		try {
+			const data = await getConversation(conversationId);
+			messages = data.messages;
+		} catch {
+			/* abaikan — tampilan lokal tetap */
+		}
+	}
+
 	onMount(async () => {
 		conversationId = id;
 		sidebarOpen = !isMobile();
@@ -454,12 +470,14 @@
 		const assistantIndex = messages.length;
 		messages = [...messages, { role: 'assistant', content: '' }];
 		streaming = true;
+		mediaProgress = null;
 		await streamChat(
 			{
 				conversation_id: conversationId,
 				model,
 				messages: [{ role: 'user', content: text }],
-				attachments: attachmentIds.length ? attachmentIds : undefined
+				attachments: attachmentIds.length ? attachmentIds : undefined,
+				locale: $lang
 			},
 			{
 				onMeta: (cid) => {
@@ -477,13 +495,23 @@
 						i === assistantIndex ? { ...m, content: m.content + token } : m
 					);
 				},
-				onDone: () => {
+				onMediaProgress: (info) => {
+					mediaProgress = info;
+				},
+				onDone: async () => {
 					streaming = false;
+					// Jalur media: lampiran hasil generate baru ada di
+					// server — muat ulang supaya galeri asisten tampil.
+					if (mediaProgress) {
+						mediaProgress = null;
+						await refreshCurrentConversation();
+					}
 					refreshList();
 					refreshUsage();
 				},
 				onError: (err) => {
 					streaming = false;
+					mediaProgress = null;
 					const msg = err instanceof ApiError ? err.message : err.message;
 					// Bila jawaban sudah mengalir sebagian, biarkan; kalau belum ada, hapus balon kosong.
 					if (!messages[assistantIndex]?.content) {
@@ -1187,10 +1215,28 @@
 						{/if}
 					{/each}
 					{#if streaming}
-						<div class="typing-indicator" role="status" aria-live="polite">
-							<span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-							<span class="typing-text">{$dict.chat.typing}</span>
-						</div>
+						{#if mediaProgress}
+							<div class="media-progress" role="status" aria-live="polite">
+								<span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+								<span class="typing-text">
+									{mediaProgress.kind === 'image'
+										? $dict.chat.generatingImage(mediaProgress.progress)
+										: $dict.chat.generatingVideo(mediaProgress.progress)}
+								</span>
+								{#if mediaProgress.progress !== null}
+									<span class="media-progress-bar" aria-hidden="true">
+										<span
+											style="width: {Math.min(100, Math.max(0, mediaProgress.progress))}%"
+										></span>
+									</span>
+								{/if}
+							</div>
+						{:else}
+							<div class="typing-indicator" role="status" aria-live="polite">
+								<span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+								<span class="typing-text">{$dict.chat.typing}</span>
+							</div>
+						{/if}
 					{/if}
 				</div>
 			{/if}
@@ -1930,6 +1976,30 @@
 		align-items: center;
 		gap: 0.6rem;
 		padding: 0.25rem 0;
+	}
+	/* Indikator progres generate media (v1): baris yang sama dengan
+	   typing-indicator + bilah progres tipis di bawah teks. */
+	.media-progress {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		padding: 0.25rem 0;
+	}
+	.media-progress-bar {
+		flex-basis: 100%;
+		max-width: 220px;
+		height: 4px;
+		border-radius: 999px;
+		background: var(--border);
+		overflow: hidden;
+	}
+	.media-progress-bar > span {
+		display: block;
+		height: 100%;
+		border-radius: 999px;
+		background: var(--accent);
+		transition: width 0.4s ease;
 	}
 	.typing-dots {
 		display: inline-flex;

@@ -76,6 +76,10 @@ export const id = {
 		attachDownload: 'Unduh',
 		attachViewFull: 'Lihat ukuran penuh',
 		typing: 'AiSenpai sedang mengetik…',
+		generatingImage: (pct: number | null) =>
+			pct === null ? 'Membuat gambar…' : `Membuat gambar… ${pct}%`,
+		generatingVideo: (pct: number | null) =>
+			pct === null ? 'Membuat video…' : `Membuat video… ${pct}%`,
 		copyMessage: 'Salin',
 		share: 'Bagikan',
 		linkCopied: 'Tautan disalin',

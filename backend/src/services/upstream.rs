@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::config::{Config, UpstreamMode};
 use crate::error::AppError;
+use crate::services::muse2api_media::Muse2ApiMedia;
 use crate::services::native::client::NativeClient;
 
 /// Satu pesan chat gaya OpenAI (role + content) untuk upstream.
@@ -156,6 +157,13 @@ impl Muse2ApiClient {
         }
     }
 
+    /// Client media muse2api (v1 — task API gambar/video).
+    /// Key + base_url sama seperti chat; SATU-SATUNYA tempat lain
+    /// MUSE2API_KEY dipakai selain chat.
+    pub fn media_client(&self, upload_dir: std::path::PathBuf) -> Muse2ApiMedia {
+        Muse2ApiMedia::new(self.base_url.clone(), self.key.clone(), upload_dir)
+    }
+
     /// Panggil POST {base}/v1/chat/completions dengan streaming SSE.
     /// Status non-2xx dicek DI SINI (eager) supaya route bisa membalas
     /// HTTP error sebelum SSE dimulai — perilaku sama seperti sebelumnya.
@@ -256,6 +264,16 @@ impl UpstreamClient {
         match self {
             Self::Muse2Api(c) => c.chat_completions_once(upstream_model, messages, ctx).await,
             Self::Native(c) => c.chat_once(messages, ctx).await,
+        }
+    }
+
+    /// Client media muse2api (v1). Mode muse2api: Some. Mode native:
+    /// None — task API media hanya ada di muse2api; niat media di mode
+    /// native jatuh ke chat teks biasa (tanpa crash/gantung).
+    pub fn media_client(&self, upload_dir: std::path::PathBuf) -> Option<Muse2ApiMedia> {
+        match self {
+            Self::Muse2Api(c) => Some(c.media_client(upload_dir)),
+            Self::Native(_) => None,
         }
     }
 

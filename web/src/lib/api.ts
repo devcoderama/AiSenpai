@@ -366,6 +366,8 @@ export async function getModels(): Promise<Model[]> {
 export interface StreamCallbacks {
 	onMeta?: (conversationId: string) => void;
 	onToken?: (text: string) => void;
+	/** Progres generate media (v1): event SSE `media_progress` dari server. */
+	onMediaProgress?: (info: { kind: 'image' | 'video'; progress: number | null }) => void;
 	onDone?: () => void;
 	onError?: (err: Error) => void;
 }
@@ -374,7 +376,11 @@ export interface StreamCallbacks {
  * Kirim pesan dengan streaming SSE.
  * Event pertama: `event: meta` berisi {"conversation_id": "..."}.
  * Lalu chunk OpenAI `data: {"choices":[{"delta":{"content":"..."}}]}`,
- * diakhiri `data: [DONE]`.
+ * diakhiri `data: [DONE]`. Jalur media (v1) menyisipkan event
+ * `media_progress` {"type":"media_progress","kind":"image"|"video",
+ * "progress":0..100|null} selama polling, lalu delta teks balasan
+ * ("Ini gambarnya.") + [DONE]; galeri lampiran dimuat ulang web dari
+ * GET conversation sesudah stream selesai.
  */
 export async function streamChat(
 	body: {
@@ -382,6 +388,8 @@ export async function streamChat(
 		model: string;
 		messages: ChatMessage[];
 		attachments?: string[];
+		/** Locale client (id/en/ja/ko/zh/es) — teks balasan/error jalur media. */
+		locale?: string;
 	},
 	cb: StreamCallbacks,
 	fallbackNonStream = true
@@ -412,6 +420,7 @@ export async function streamChat(
 			model: string;
 			messages: ChatMessage[];
 			attachments?: string[];
+			locale?: string;
 		} = body
 	): Promise<boolean> => {
 		try {
@@ -510,6 +519,12 @@ export async function streamChat(
 								metaId = json.conversation_id;
 								if (cb.onMeta) cb.onMeta(json.conversation_id);
 							}
+						} else if (currentEvent === 'media_progress') {
+							// Jalur media (v1): progres generate, bukan token teks.
+							const kind = json.kind === 'video' ? 'video' : 'image';
+							const progress =
+								typeof json.progress === 'number' ? json.progress : null;
+							if (cb.onMediaProgress) cb.onMediaProgress({ kind, progress });
 						} else {
 							const delta = json.choices?.[0]?.delta?.content;
 							if (typeof delta === 'string' && delta && cb.onToken) {

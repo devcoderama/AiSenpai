@@ -76,6 +76,10 @@ export const ja: Dict = {
 		attachDownload: 'ダウンロード',
 		attachViewFull: 'フルサイズで表示',
 		typing: 'AiSenpaiが入力中…',
+		generatingImage: (pct: number | null) =>
+			pct === null ? '画像を生成中…' : `画像を生成中… ${pct}%`,
+		generatingVideo: (pct: number | null) =>
+			pct === null ? '動画を生成中…' : `動画を生成中… ${pct}%`,
 		copyMessage: 'コピー',
 		share: '共有',
 		linkCopied: 'リンクをコピーしました',

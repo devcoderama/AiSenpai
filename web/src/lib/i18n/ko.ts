@@ -76,6 +76,10 @@ export const ko: Dict = {
 		attachDownload: '다운로드',
 		attachViewFull: '전체 크기로 보기',
 		typing: 'AiSenpai가 입력 중…',
+		generatingImage: (pct: number | null) =>
+			pct === null ? '이미지 생성 중…' : `이미지 생성 중… ${pct}%`,
+		generatingVideo: (pct: number | null) =>
+			pct === null ? '동영상 생성 중…' : `동영상 생성 중… ${pct}%`,
 		copyMessage: '복사',
 		share: '공유',
 		linkCopied: '링크가 복사되었습니다',

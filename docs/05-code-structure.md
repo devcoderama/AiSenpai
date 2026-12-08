@@ -1057,6 +1057,78 @@ Modul 10 Fase 2 (client native).
     gambar sangat kecil merender kecil di galeri (CSS
     `width:100%` pada flex item berukuran konten).
 
+28. ✅ Integrasi media muse2api — generate gambar + video di chat
+    (v1, 8 Des ~11:25–12:00 WIB, lokal saja, BELUM di-push/deploy;
+    JANGAN push/commit sebelum go-ahead Rams). Go-ahead Rams
+    11:24 WIB ("Gas bangun") sesudah ia membuktikan muse2api punya
+    API gambar/video penuh (task Shiba cyberpunk 22,9 dtk, 1:1,
+    `/v1/media/*.webp` 509 KB) — koreksi klaim lama "muse2api
+    text-only": yang text-only hanya endpoint CHAT-nya. Jalan di
+    mode muse2api (default produksi) tanpa cutover native.
+    Perubahan backend: `services/media_intent.rs` BARU (deteksi
+    niat konservatif ID+EN + teks balasan/error lokal 6 bahasa,
+    6 unit test); `services/muse2api_media.rs` BARU (client task
+    API: `POST /v1/images/tasks` → poll ~2 dtk → unduh
+    `/v1/media/{name}` tanpa auth; `POST /v1/videos` → poll →
+    `/v1/videos/{id}/content` Bearer, cadangan `/v1/media/`;
+    Idempotency-Key = attempt_id D14; timeout gambar 300 dtk,
+    video 600 dtk; sniff MIME isi + batas 10 MB gambar /
+    100 MB video; simpan via `models::create_upload` pola D14;
+    e2e mock); `services/upstream.rs` (`Muse2ApiClient::
+    media_client` + `UpstreamClient::media_client` — None di
+    mode native → niat media jatuh ke chat teks); `routes/chat.rs`
+    (`ChatRequest.locale` + cabang media 8b sesudah simpan pesan
+    user + cek kuota: media → JANGAN panggil chat teks;
+    `media_chat_response` stream: event `media_progress` tiap
+    poll + delta teks balasan/error + `[DONE]`; `media_chat_once`
+    non-stream JSON + `attachments`; `attach_generated_media`).
+    Perubahan web: `api.ts` (`onMediaProgress` + `locale` di
+    `streamChat`); `ChatRoom.svelte` (state `mediaProgress`,
+    indikator "Membuat gambar… 45%" + bilah progres gantikan
+    typing dots selama generate, `refreshCurrentConversation`
+    sesudah stream supaya galeri asisten tampil, `.media-progress`
+    CSS); i18n 6 bahasa (`generatingImage`/`generatingVideo`).
+    Dokumen: docs/03 (deteksi niat + event progres + balasan
+    media + keputusan terbuka) + butir ini. Keputusan agen
+    (bisa dikoreksi Rams): gambar default 1:1, video default
+    5 dtk 9:16; kata benda desain (logo/poster/…) dipertahankan
+    di prompt, kata generik dibuang; teks balasan "Ini
+    gambarnya." / "Ini videonya."; timeout 300/600 dtk; media
+    ikut limit chat yang ada (kuota media per role = keputusan
+    terbuka, TIDAK dibangun); edit dari lampiran = follow-up.
+    Verifikasi: `cargo check` 0 error 0 warning; `cargo test`
+    **82/82** (75 lama + 6 unit deteksi niat + 1 e2e mock
+    `media_e2e_mock`: fake tasks + polling + PNG 1x1 /
+    MP4 → tersimpan + tertaut + muncul di payload conversation
+    + file tersaji byte-identik; task failed + 429 → pesan
+    error, chat 200 + [DONE]; non-media "apa kabar" → mock
+    chat "halo", tanpa progres); web `npm run check` 0/0 +
+    build lolos; Playwright mock
+    (`aisenpai-media-check.js`) **18/18** — progres muncul +
+    teks id + persen 30→75% + bilah terisi, "Ini gambarnya."
+    + galeri asisten upl-media termuat, video "Membuat
+    video…" + "Ini videonya." + elemen video upl-vid, locale
+    "id" diterima mock, 390px + 1280px overflowX=false;
+    screenshot `/tmp/aisenpai-media-check/` (dilihat:
+    media-image-1280.png — gambar merah 320x240 + "Ini
+    gambarnya." + aksi Salin/Bagikan/Bagus/Buruk). `bash -n`
+    installer OK — TIDAK ada perubahan installer. Jebakan
+    saat kerja: (1) `sniff_mime` kembalikan
+    `Option<&'static str>` (bukan `&str`) + tidak ada
+    `save_assistant_image` di uploads.rs — simpan media
+    langsung via `models::create_upload` pola D14 (file
+    bernama UUID polos); (2) serde alias `id`/`task_id`
+    GAGAL decode karena muse2api mengirim KEDUANYA ("duplicate
+    field") — baca keduanya sebagai `Option` lalu pilih yang
+    ada; (3) axum 0.8 pakai rute `{capture}`, bukan `:capture`;
+    (4) mock video terlalu cepat (700 ms) sehingga indikator
+    hilang sebelum assertion — tambah langkah progres.
+    Batasan: hanya text-to-image/video; AI tetap tidak bisa
+    MELIHAT isi lampiran (Q9 vision belum dibangun); mode
+    native belum dukung media; perlu tes live di produksi
+    (generate gambar/video beneran — butuh `MUSE2API_KEY`
+    yang sudah ada di env VPS).
+
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
