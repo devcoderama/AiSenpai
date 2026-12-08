@@ -1599,6 +1599,13 @@
 		align-items: center;
 		gap: 0.5rem;
 		padding: 0.6rem 0.9rem;
+		/* HARUS di atas .menu-backdrop (z-index 20): backdrop-filter membuat
+		   stacking context sendiri di level 0, jadi popover di dalamnya
+		   (model/title, z-index 50) ter-render DI BAWAH backdrop dan tidak
+		   bisa diklik — klik malah menutup menu. 25 = di atas backdrop 20,
+		   di bawah sidebar 35 dan backdrop drawer mobile 30. */
+		position: relative;
+		z-index: 25;
 		/* Kaca: bar atas mengambang di atas konten. */
 		background: var(--glass-bg);
 		-webkit-backdrop-filter: var(--glass-blur);
@@ -2104,6 +2111,12 @@
 	}
 	.composer {
 		position: relative;
+		/* HARUS di atas .menu-backdrop (z-index 20): backdrop-filter membuat
+		   stacking context sendiri di level 0, jadi popover attach di
+		   dalamnya (Foto/Video/File, z-index 50) ter-render DI BAWAH
+		   backdrop dan tidak bisa diklik. 25 = di atas backdrop 20, di
+		   bawah sidebar 35 dan backdrop drawer mobile 30. */
+		z-index: 25;
 		display: flex;
 		align-items: flex-end;
 		gap: 0.4rem;

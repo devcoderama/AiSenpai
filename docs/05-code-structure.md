@@ -952,6 +952,55 @@ Modul 10 Fase 2 (client native).
     dengan grep identifier baru di seluruh tree dan pastikan
     tiap file pendefinisinya ada di manifest (lihat
     `~/AGENTS.md`).
+26. ✅ Fix menu/popover tidak bisa diklik — stacking context
+    kaca (8 Des ~10:17 WIB, lokal saja, BELUM di-push/deploy;
+    dibuktikan live di browser 10:14–10:16 WIB, login GitHub:
+    menu attach terbuka tapi Foto/Video/File tidak bereaksi,
+    dropdown model juga tidak bisa diklik — klik malah menutup
+    menu seperti kena backdrop). Akar masalah: tema kaca
+    (butir 23) memberi `.composer` + `.topbar`
+    `backdrop-filter`, yang membuat stacking context baru di
+    level 0 — popover di dalamnya (`z-index: 50`) ter-render
+    DI BAWAH `.menu-backdrop` (`position: fixed; z-index: 20`),
+    jadi semua klik di popover mengenai backdrop →
+    `closeAllMenus()`. Popover sidebar selamat karena
+    `.sidebar` punya stacking context sendiri z-35 > 20
+    (butir 21). Perbaikan (hanya `web/src/lib/ChatRoom.svelte`,
+    2 aturan CSS): `.topbar` + `.composer` diberi
+    `position` + `z-index: 25` — di atas backdrop 20, di
+    bawah sidebar 35 dan backdrop drawer mobile 30. Audit
+    semua menu: profil + "..." riwayat aman (sidebar z-35);
+    "more" aman (`.suggestions` tanpa stacking context,
+    popover z-50 di root); judul + model + attach yang
+    diperbaiki. Drawer mobile tetap benar: backdrop z-30
+    menutupi composer/topbar z-25 saat drawer terbuka.
+    Verifikasi (`~/workspace/tools/playwright-check/aisenpai-menu-zindex-check.js`,
+    mock API + dev server, HANYA klik mouse asli
+    `page.mouse.click` + event `filechooser` — bukan
+    `locator.click`/`set_input_files`): **18/18 lolos** —
+    hit-test butir Foto/judul/model mengenai butir menu
+    (bukan backdrop); Foto/Video/File (mouse) memicu
+    filechooser + chip pratinjau muncul (test.png/mp4/pdf);
+    Salin tautan menulis clipboard (spy + readText cocok,
+    `.../chat/conv-1`); Pengaturan menu profil → /pengaturan;
+    Pin chat menu "..." → aria-label jadi "Unpin chat";
+    klik muse-video → model berubah; Capabilities menu
+    "more" → kartu muncul; 390px gelap Foto → filechooser +
+    chip; drawer terbuka → titik composer mengenai backdrop,
+    klik tidak memfokuskan textarea; overflowX=false di
+    1280 terang + 390 gelap/terang; `npm run check` 0 error
+    0 warning + build lolos; screenshot di
+    `/tmp/aisenpai-menu-zindex/` (ephemeral). Dua jebakan
+    rig yang diperbaiki saat verifikasi: (1) server dev basi
+    di port yang sama (kill npm tidak mematikan vite anaknya)
+    membuat halaman kosong — script kini `fuser -k` port
+    sebelum jalan + kill process group sesudahnya; (2) cek
+    clipboard pertama gagal karena halaman basi itu —
+    dibuktikan ulang dengan spy writeText + readText, keduanya
+    cocok. Yang BELUM: bukti di HP nyata (tes ini di
+    Chromium lokal + mock).
+
+## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 
