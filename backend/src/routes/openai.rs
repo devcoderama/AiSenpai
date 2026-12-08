@@ -218,28 +218,27 @@ pub async fn chat_completions(
         caller.key_id,
         prompt_estimate,
     ));
+    // Konteks pemanggil untuk client native (alokasi cookie, §5 desain).
+    // /v1 stateless: tanpa conversation, pin tidak disimpan.
+    let ctx = upstream::ChatContext {
+        user_id: Some(caller.user.id),
+        role: caller.limits.role.clone(),
+        conversation_id: None,
+    };
     if req.stream {
-        let resp = state
+        let stream = state
             .upstream
-            .chat_completions_stream(&model.upstream_model, &upstream_messages)
+            .chat_completions_stream(&model.upstream_model, &upstream_messages, &ctx)
             .await
-            .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(AppError::Internal(format!(
-                "upstream gagal (HTTP {status}): {}",
-                body.chars().take(200).collect::<String>()
-            )));
-        }
+            .map_err(|e| e.to_app_error())?;
         // Pola yang sama dengan /api/chat (routes/chat.rs): teruskan tiap
         // baris SSE upstream ke client, rangkai jawaban, catat usage
         // sesudah stream selesai. Bedanya: tidak ada conversation yang
         // disimpan — /v1/* stateless.
         let (tx, rx) = mpsc::channel::<Event>(32);
-        let ctx = Arc::clone(&usage_ctx);
+        let ctx2 = Arc::clone(&usage_ctx);
         tokio::spawn(async move {
-            let mut stream = resp.bytes_stream();
+            let mut stream = stream;
             let mut buffer = String::new();
             let mut full_answer = String::new();
             while let Some(item) = stream.next().await {
@@ -273,7 +272,7 @@ pub async fn chat_completions(
                 }
             }
             let completion_estimate = tokens::estimate_tokens(&full_answer);
-            record_v1_usage(&ctx.0, ctx.1, ctx.2, ctx.3 + completion_estimate).await;
+            record_v1_usage(&ctx2.0, ctx2.1, ctx2.2, ctx2.3 + completion_estimate).await;
         });
         let event_stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv()
@@ -284,9 +283,9 @@ pub async fn chat_completions(
     } else {
         let value = state
             .upstream
-            .chat_completions_once(&model.upstream_model, &upstream_messages)
+            .chat_completions_once(&model.upstream_model, &upstream_messages, &ctx)
             .await
-            .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
+            .map_err(|e| e.to_app_error())?;
         let content = value
             .get("choices")
             .and_then(|c| c.get(0))

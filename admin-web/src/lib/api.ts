@@ -356,6 +356,45 @@ export async function refreshCookie(
 	return apiAuth(`/api/admin/cookies/${id}/refresh`, { method: 'POST', body: {} });
 }
 
+// ---- Sisa token upstream (Modul 10 Fase 2 — probe Server Action) ----
+// Angka MENTAH dari upstream (tanpa interpretasi topup). status:
+// sufficient | exhausted | unknown (unknown = bentuk respons tak dikenal,
+// bukan vonis mati — lihat docs/06 §15).
+export interface CookieUsage {
+	status: 'sufficient' | 'exhausted' | 'unknown';
+	subscription_type: string | null;
+	tier_id: string | null;
+	tier_name: string | null;
+	tier_code: string | null;
+	tier_is_paid: boolean | null;
+	tier_rank: number | null;
+	usage_state: string | null;
+	percent_used: number | null;
+	resets_at: number | null;
+	quota_status: string | null;
+	status_subtitle: string | null;
+	topup_balance: number | null;
+	topup_total: number | null;
+	topup_row_label: string | null;
+	note: string | null;
+}
+
+export async function getCookieUsage(
+	id: string
+): Promise<{ cookie_id: string; label: string; status: string; usage: CookieUsage }> {
+	return apiAuth(`/api/admin/cookies/${id}/usage`);
+}
+
+export async function testChatCookie(
+	id: string,
+	prompt?: string
+): Promise<{ ok: boolean; first_token_ms: number | null; snippet: string; detail: string | null }> {
+	return apiAuth(`/api/admin/cookies/${id}/test-chat`, {
+		method: 'POST',
+		body: { prompt: prompt ?? 'ping' }
+	});
+}
+
 export async function fetchUserCookies(
 	id: string
 ): Promise<{ user_id: string; email: string; role: string; assignments: CookieAssignment[] }> {

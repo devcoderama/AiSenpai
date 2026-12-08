@@ -24,6 +24,7 @@ use crate::models::cookies;
 use crate::services::cookie_crypto;
 
 use super::session::probe_session;
+use super::token_probe::{check_token_balance, BalanceStatus};
 
 /// Interval health check (15 menit, sama seperti keepalive muse2api).
 pub const HEALTH_CHECK_INTERVAL_SECS: u64 = 15 * 60;
@@ -79,7 +80,7 @@ pub async fn run_health_check_once(pool: &PgPool, cfg: &Config) -> usize {
         )
         .await;
         probed += 1;
-        let new_status: Option<&str> = if probe.alive {
+        let mut new_status: Option<&str> = if probe.alive {
             Some("active")
         } else if probe.http_status == Some(401) {
             Some("dead")
@@ -91,11 +92,44 @@ pub async fn run_health_check_once(pool: &PgPool, cfg: &Config) -> usize {
             // Error jaringan / HTTP lain: status tetap, hanya catat error.
             None
         };
+        // Fase 2 — probe sisa token (observe-only, §15 desain): bila sesi
+        // hidup, cek kuota upstream. Kuota habis (quotaStatus bukan
+        // SUFFICIENT / percentUsed >= 100) -> status 'rate_limited'.
+        // Probe "unknown" (bentuk respons tak dikenal / x-deployment-id
+        // berubah) TIDAK mengubah apa pun — hanya warning di log.
+        // TIDAK PERNAH menaikkan expires_at dari hasil probe.
+        let mut final_error = probe.error.clone();
+        if probe.alive {
+            let balance =
+                check_token_balance(&client, cfg.muse_token_probe_url.as_deref(), &header).await;
+            match balance.status {
+                BalanceStatus::Exhausted => {
+                    new_status = Some("rate_limited");
+                    final_error = Some(format!(
+                        "kuota upstream habis ({}% used, quota={})",
+                        balance.percent_used.unwrap_or(-1.0),
+                        balance.quota_status.as_deref().unwrap_or("-")
+                    ));
+                    info!(
+                        "health check cookie {}: kuota habis (percent={:?}, quota={:?})",
+                        cookie.id, balance.percent_used, balance.quota_status
+                    );
+                }
+                BalanceStatus::Unknown => {
+                    warn!(
+                        "health check cookie {}: probe sisa token tidak dikenal ({})",
+                        cookie.id,
+                        balance.note.as_deref().unwrap_or("-")
+                    );
+                }
+                BalanceStatus::Sufficient => {}
+            }
+        }
         if let Err(e) = cookies::update_cookie_health(
             pool,
             cookie.id,
             new_status,
-            probe.error.as_deref(),
+            final_error.as_deref(),
             probe.rotation_noted,
         )
         .await
@@ -103,7 +137,12 @@ pub async fn run_health_check_once(pool: &PgPool, cfg: &Config) -> usize {
             warn!("health check: gagal menyimpan hasil probe cookie {}: {e}", cookie.id);
         }
         if probe.alive {
-            info!("health check cookie {}: hidup (vm_state={:?})", cookie.id, probe.vm_state);
+            info!(
+                "health check cookie {}: hidup (vm_state={:?}, status_efektif={:?})",
+                cookie.id,
+                probe.vm_state,
+                new_status
+            );
         } else {
             info!(
                 "health check cookie {}: tidak hidup (http={:?}, error={:?})",

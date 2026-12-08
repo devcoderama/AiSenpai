@@ -161,6 +161,16 @@ status ke Tokopay dari server, aktifkan VIP bila sudah lunas.
 - `POST /api/admin/users/:id/role` — ubah role (`admin`/`vip`/`free`).
 - `GET /api/admin/payments` — daftar pembayaran.
 - `GET /api/admin/usage` — agregat pemakaian mingguan.
+- Cookie upstream (Modul 10, `docs/06-native-upstream.md` §7) —
+  `POST/GET/PATCH/DELETE /api/admin/cookies[/:id]`,
+  `POST /api/admin/cookies/:id/header|test|refresh`,
+  `GET /api/admin/users/:id/cookies` + `POST/DELETE` assignment.
+  Fase 2 (8 Des ~07:30 WIB, lokal saja): `GET
+  /api/admin/cookies/:id/usage` — sisa token mentah (probe RSC §15:
+  `sufficient | exhausted | unknown`) dan `POST
+  /api/admin/cookies/:id/test-chat` — uji chat penuh via browser
+  (body `{prompt?}`, maks 60 dtk; respons `{ok, first_token_ms,
+  snippet, detail}`).
 
 ## 8. Yang belum masuk kontrak (fase 2)
 

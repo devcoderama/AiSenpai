@@ -5,12 +5,15 @@
 		deleteCookie,
 		fetchCookie,
 		formatDate,
+		getCookieUsage,
 		HttpError,
 		patchCookie,
 		refreshCookie,
 		replaceCookieHeader,
+		testChatCookie,
 		testCookie,
 		type AffectedUser,
+		type CookieUsage,
 		type UpstreamCookie
 	} from '$lib/api';
 	import { dict, fmtNum, t } from '$lib/i18n';
@@ -35,6 +38,11 @@
 
 	// Konfirmasi hapus.
 	let confirmDelete = $state(false);
+
+	// Sisa token upstream (probe RSC, Fase 2) + uji chat penuh (browser).
+	let usage = $state<CookieUsage | null>(null);
+	let usageChecked = $state(false);
+	let testChatSnippet = $state('');
 
 	const id = $derived($page.params.id ?? '');
 
@@ -87,6 +95,53 @@
 			await muat();
 		} catch (e) {
 			error = e instanceof HttpError ? e.message : t().cookies.testError;
+		} finally {
+			busy = '';
+		}
+	}
+
+	async function cekUsage() {
+		busy = 'usage';
+		error = '';
+		notice = '';
+		try {
+			const res = await getCookieUsage(id);
+			usage = res.usage;
+			usageChecked = true;
+		} catch (e) {
+			error = e instanceof HttpError ? e.message : t().cookies.usageError;
+		} finally {
+			busy = '';
+		}
+	}
+
+	function usageStatusLabel(s: string): string {
+		const d = t().cookies;
+		switch (s) {
+			case 'sufficient':
+				return d.usageSufficient;
+			case 'exhausted':
+				return d.usageExhausted;
+			default:
+				return d.usageUnknown;
+		}
+	}
+
+	async function ujiChat() {
+		busy = 'testchat';
+		error = '';
+		notice = '';
+		testChatSnippet = '';
+		try {
+			const res = await testChatCookie(id, 'ping');
+			const d = t().cookies;
+			notice = res.ok
+				? d.testChatOk(res.first_token_ms ?? 0)
+				: d.testChatFail(res.detail ?? d.unknownError);
+			testChatSnippet = res.snippet;
+			await muat();
+		} catch (e) {
+			error = e instanceof HttpError ? e.message : t().cookies.testChatError;
 		} finally {
 			busy = '';
 		}
@@ -225,6 +280,12 @@
 			<button disabled={busy !== ''} onclick={refresh}>
 				{busy === 'refresh' ? $dict.cookies.refreshing : $dict.cookies.refreshBtn}
 			</button>
+			<button disabled={busy !== ''} onclick={cekUsage}>
+				{busy === 'usage' ? $dict.cookies.usageChecking : $dict.cookies.usageBtn}
+			</button>
+			<button disabled={busy !== ''} onclick={ujiChat}>
+				{busy === 'testchat' ? $dict.cookies.testChatting : $dict.cookies.testChatBtn}
+			</button>
 			<button
 				disabled={busy !== ''}
 				onclick={() => {
@@ -245,6 +306,42 @@
 				{$dict.cookies.deleteBtn}
 			</button>
 		</div>
+	</div>
+
+	<div class="card">
+		<h2 style="margin-top: 0;">{$dict.cookies.usageTitle}</h2>
+		<p class="muted">{$dict.cookies.usageHint}</p>
+		{#if usage}
+			<div class="table-wrap">
+				<table>
+					<tbody>
+						<tr>
+							<th>Status</th>
+							<td><span class="badge badge-{usage.status === 'sufficient' ? 'active' : usage.status === 'exhausted' ? 'rate_limited' : 'blocked'}">{usageStatusLabel(usage.status)}</span></td>
+						</tr>
+						<tr><th>Subscription</th><td>{usage.subscription_type ?? '—'} — {usage.tier_name ?? '—'} ({usage.tier_code ?? '—'})</td></tr>
+						<tr><th>% dipakai</th><td>{usage.percent_used !== null ? `${usage.percent_used}%` : '—'}</td></tr>
+						<tr><th>Quota</th><td>{usage.quota_status ?? '—'}</td></tr>
+						<tr>
+							<th>Reset</th>
+							<td>{usage.resets_at ? formatDate(new Date(usage.resets_at * 1000).toISOString()) : '—'}</td>
+						</tr>
+						<tr><th>Keterangan</th><td>{usage.status_subtitle ?? '—'}</td></tr>
+						<tr><th>Topup balance</th><td>{usage.topup_balance !== null ? fmtNum(usage.topup_balance) : '—'}</td></tr>
+						<tr><th>Topup total</th><td>{usage.topup_total !== null ? fmtNum(usage.topup_total) : '—'}</td></tr>
+						<tr><th>Label upstream</th><td>{usage.topup_row_label ?? '—'}</td></tr>
+						{#if usage.note}
+							<tr><th>Catatan</th><td>{usage.note}</td></tr>
+						{/if}
+					</tbody>
+				</table>
+			</div>
+		{:else if usageChecked}
+			<p class="muted">{$dict.cookies.usageUnknown}</p>
+		{/if}
+		{#if testChatSnippet}
+			<p class="muted" style="white-space: pre-wrap; margin-top: 0.75rem;">{testChatSnippet}</p>
+		{/if}
 	</div>
 
 	{#if showReplace}

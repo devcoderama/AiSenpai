@@ -237,6 +237,9 @@ MUSE2API_KEY=<key admin upstream — JANGAN commit>
 # Modul 10 — Native Upstream (Fase 1): UPSTREAM_MODE=muse2api (default) |
 # native; COOKIE_ENC_KEY = base64 32 byte (openssl rand -base64 32),
 # wajib bila mode native; NATIVE_CONCURRENCY=4 (default).
+# Fase 2: NATIVE_CHROMIUM_PATH (kosong = auto-detect, installer VPS
+# pasang Google Chrome), NATIVE_FIRST_TOKEN_TIMEOUT_SECS=40,
+# NATIVE_CHAT_TIMEOUT_SECS=300.
 UPSTREAM_MODE=muse2api
 COOKIE_ENC_KEY=<base64 32 byte — JANGAN commit>
 NATIVE_CONCURRENCY=4
@@ -475,7 +478,11 @@ Modul 10 Fase 2 (client native).
     login 440px, tema + bahasa berfungsi.
 
 15. ✅ OAuth `target=admin` — login Google/GitHub dari dashboard admin
-    kembali ke dashboard (8 Des ~06:40 WIB, belum di-push): backend
+    kembali ke dashboard (8 Des ~06:40 WIB, DI-PUSH + admin-web DEPLOY
+    LIVE 8 Des ~06:55 WIB, commit `1eb35657`, deployment `dpl_K9qv5o6U`
+    READY, `/auth/callback` live 200; backend VPS DEPLOY LIVE 8 Des
+    ~06:58 WIB (binary baru, healthz 200, `target=evil` -> 400,
+    Google/GitHub -> 303, CORS admin OK): backend
     `routes/oauth.rs` terima `?target=web|admin` di start (default
     `web`, nilai lain 400); target diikat ke `state` HMAC (format baru
     `{ts}.{random}.{target}.{redirect}.{hmac}`, format lama tanpa target
@@ -497,9 +504,14 @@ Modul 10 Fase 2 (client native).
     25/25 (11 unit test OAuth baru); e2e dummy OAuth (alur admin +
     web + error + target tidak valid + state diubah); admin-web
     `npm run check` 0 + `npm run build` lolos; Playwright callback
-    admin (fragment -> dashboard). Deploy: push + jalanin ulang
-    installer VPS (tambah `ADMIN_BASE_URL` + binary baru); admin-web
-    auto-deploy Vercel.
+    admin (fragment -> dashboard). Deploy: push commit `1eb35657` sudah
+    (admin-web auto-deploy `dpl_K9qv5o6U` READY, `/auth/callback` live
+    200); installer VPS sudah dijalankan ulang 8 Des ~06:58 WIB (binary
+    baru live; baris `ADMIN_BASE_URL` belum tertulis di env karena
+    script yang jalan masih versi lama — backend pakai default yang
+    benar, baris env ditambah di run berikutnya). Terverifikasi
+    end-to-end live 8 Des ~07:00 WIB: Rams login Google dari dashboard
+    admin kembali ke dashboard (role admin lolos).
 16. ✅ Fix menu sidebar web client (8 Des ~06:45 WIB, laporan Rams,
     DI-PUSH + DEPLOY LIVE 8 Des ~06:50 WIB, commit `f688abba`,
     + menu "..." riwayat (Pin chat/Copy link/Delete chat) tidak bisa
@@ -519,6 +531,57 @@ Modul 10 Fase 2 (client native).
     di dalam kotak. Deploy: push commit `f688abba` -> Vercel
     `dpl_3VMJ8Z6L` READY; live terverifikasi di apex (CSS baru
     `ChatRoom.CmgrOnSF.css` memuat kedua aturan fix).
+17. ✅ Modul 10 Fase 2 — Client Native Chromium/CDP + probe sisa token
+    (8 Des ~07:30 WIB, desain di `docs/06-native-upstream.md` §15;
+    BELUM di-push, BELUM deploy — verifikasi lokal saja): client
+    native `services/native/browser.rs` (chromiumoxide 0.9.1, satu
+    browser per request demi isolasi cookie antar user; injeksi cookie
+    via `Network.setCookie` untuk `.muse.ai`/`muse.ai`, secure, path
+    `/`; isi prompt lewat React setter + fallback `type_str`; klik
+    Send CDP → JS → Enter; polling DOM 60 ms — bubble asisten terakhir
+    `hatch-agent-bubble-bg`, selesai = tombol Stop hilang + 3 polling
+    tanpa teks baru; token pertama 40 dtk, chat 300 dtk; deteksi kuota
+    dari teks + deteksi stuck) + `services/native/client.rs`
+    (resolve pin → lock cookie 60 dtk + semaphore global → probe sesi
+    bila `last_checked_at` > 10 menit → browser → SSE; fallback
+    berurutan DALAM set VIP 1→5 saat kuota habis/sesi mati; `test_chat`
+    60 dtk) + `services/native/pool.rs` (alokasi set tetap: admin =
+    semua cookie, VIP = 5 terkunci, free = 1; pin per-conversation;
+    tamu = cookie belum dipakai lalu `is_guest`; top-up otomatis di
+    chat berikut) + `services/native/token_probe.rs` (probe Server
+    Action RSC: `POST https://muse.ai/` + header `next-action` +
+    `x-deployment-id` — keduanya RAPUH, bisa berubah tiap deploy
+    muse.ai — + referer generik `/thread/new` TANPA state tree,
+    belum terbukti live; parse baris `1:{subscription...}`; habis
+    bila `quotaStatus != SUFFICIENT` atau `percentUsed >= 100`;
+    bentuk tak dikenal → `Unknown`, tidak pernah gagalkan chat /
+    tandai cookie mati / naikkan `expires_at`) + endpoint admin baru
+    `GET /api/admin/cookies/{id}/usage` (angka mentah) dan
+    `POST /api/admin/cookies/{id}/test-chat` (60 dtk, snippet 200
+    karakter) + health check kini memanggil probe token (observe-only:
+    habis → `rate_limited`, unknown → status tetap) + env baru
+    `NATIVE_CHROMIUM_PATH`, `NATIVE_FIRST_TOKEN_TIMEOUT_SECS=40`,
+    `NATIVE_CHAT_TIMEOUT_SECS=300`, `MUSE_TOKEN_PROBE_URL` (override
+    tes saja) + installer VPS pasang Google Chrome `.deb` resmi
+    (non-fatal: gagal → peringatan, mode muse2api tetap jalan) +
+    dashboard admin: kartu "Sisa token upstream" + tombol "Uji chat"
+    di detail cookie. Interface berubah: `UpstreamStream` kini
+    `Pin<Box<dyn Stream<Item = Result<Bytes, UpstreamError>>>>`
+    (bukan lagi `reqwest::Response`) — `routes/chat.rs` +
+    `routes/openai.rs` menyesuaikan + `ChatContext` (user/role/
+    conversation) + `UpstreamError::to_app_error()` (§9.4: kuota
+    429, sesi mati 502, tanpa cookie/antre 503, timeout 504).
+    Verifikasi lokal: `cargo check` 0 error (16 warning dead-code
+    lama); `cargo test` 37/37 lolos (36 unit + 1 e2e
+    `native_e2e_mock`: mock muse.ai + Chromium Playwright + temp
+    cluster PG 16 — health check: A aktif / B `rate_limited` / C
+    tetap aktif; probe: sufficient/exhausted/unknown; chat tamu
+    streaming "Halo dari mock!" + `[DONE]`); `bash -n
+    deploy/install-vps.sh` OK; admin-web `npm run check` 0 +
+    `npm run build` lolos. Yang BELUM (butuh deploy VPS + cookie tes
+    Rams di DB produksi): chat native live, probe token live (apakah
+    action bekerja tanpa state tree?), uji `test-chat` live, lalu
+    Fase 3 (paralel terbatas) / Fase 4 (cutover).
 
 ## 6. Yang sudah diputuskan 8 Des 00:34 WIB
 

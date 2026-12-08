@@ -5,14 +5,30 @@
 //
 // Dispatch lewat enum UpstreamClient (§9.1 desain): routes memanggil
 // enum yang sama tanpa peduli mode; mode dipilih dari UPSTREAM_MODE
-// (default muse2api). Fase 1: NativeClient masih STUB — memanggilnya
-// mengembalikan error "belum diimplementasikan" (implementasi penuh
-// Fase 2: Chromium via CDP + alokasi cookie + fallback).
+// (default muse2api). Fase 2: NativeClient memakai Chromium via CDP +
+// alokasi cookie tetap + fallback berurutan dalam set.
+//
+// Kontrak stream: `chat_completions_stream` mengembalikan stream baris
+// SSE mentah (`data: {...}` / `data: [DONE]`) sebagai Bytes — route
+// meneruskannya apa adanya ke client sambil merangkai jawaban. Error
+// SEBELUM stream dimulai (tidak ada cookie, upstream non-2xx) dikembalikan
+// sebagai Err -> route membalas HTTP error. Error di TENGAH stream
+// dikirim sebagai SSE {"error": ...} oleh client native (route hanya
+// meneruskan).
 
+use std::pin::Pin;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt as _};
 use reqwest::Client;
 use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::config::{Config, UpstreamMode};
+use crate::error::AppError;
+use crate::services::native::client::NativeClient;
 
 /// Satu pesan chat gaya OpenAI (role + content) untuk upstream.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -21,19 +37,52 @@ pub struct UpstreamMessage {
     pub content: String,
 }
 
-/// Error dari upstream: gagal transport, atau mode native yang
-/// dipanggil sebelum diimplementasikan.
+/// Konteks pemanggil chat — dipakai client native untuk alokasi cookie
+/// tetap (§5 desain). Path muse2api mengabaikannya.
+#[derive(Debug, Clone)]
+pub struct ChatContext {
+    /// None = tamu.
+    pub user_id: Option<Uuid>,
+    /// "admin" | "vip" | "free" | "guest".
+    pub role: String,
+    /// None = /v1 stateless (tanpa conversation yang di-pin).
+    pub conversation_id: Option<Uuid>,
+}
+
+/// Stream baris SSE upstream (Bytes mentah, sudah berbentuk `data: ...`).
+pub type UpstreamStream = Pin<Box<dyn Stream<Item = Result<Bytes, UpstreamError>> + Send>>;
+
+/// Error dari upstream. Dipetakan ke HTTP oleh `to_app_error` (§9.4).
 #[derive(Debug)]
 pub enum UpstreamError {
     Transport(reqwest::Error),
-    NotImplemented(String),
+    /// Upstream HTTP non-2xx (status, potongan body).
+    Http(u16, String),
+    /// Kuota akun upstream habis -> 429.
+    QuotaExhausted(String),
+    /// Sesi cookie mati -> 502.
+    SessionDead(String),
+    /// Tidak ada cookie sehat -> 503.
+    NoCookie(String),
+    /// Antre cookie penuh (>60 dtk) -> 503.
+    Busy(String),
+    /// Token pertama / chat timeout -> 504.
+    Timeout(String),
+    /// Error browser/CDP lain -> 502.
+    Browser(String),
 }
 
 impl std::fmt::Display for UpstreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(e) => write!(f, "{e}"),
-            Self::NotImplemented(msg) => write!(f, "{msg}"),
+            Self::Http(status, body) => write!(f, "upstream gagal (HTTP {status}): {body}"),
+            Self::QuotaExhausted(msg)
+            | Self::SessionDead(msg)
+            | Self::NoCookie(msg)
+            | Self::Busy(msg)
+            | Self::Timeout(msg)
+            | Self::Browser(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -42,7 +91,7 @@ impl std::error::Error for UpstreamError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(e) => Some(e),
-            Self::NotImplemented(_) => None,
+            _ => None,
         }
     }
 }
@@ -50,6 +99,31 @@ impl std::error::Error for UpstreamError {
 impl From<reqwest::Error> for UpstreamError {
     fn from(e: reqwest::Error) -> Self {
         Self::Transport(e)
+    }
+}
+
+impl UpstreamError {
+    /// Petakan ke HTTP response (§9.4 desain). Pesan generik ke user
+    /// akhir (tanpa detail cookie) — detail teknis tetap di log server.
+    pub fn to_app_error(self) -> AppError {
+        match self {
+            Self::QuotaExhausted(_) => AppError::UpstreamQuota(
+                "Kuota akun upstream habis, admin sedang memperbaikinya.".to_string(),
+            ),
+            Self::SessionDead(_) => AppError::BadGateway(
+                "Sesi upstream bermasalah, admin sedang memperbaikinya.".to_string(),
+            ),
+            Self::NoCookie(_) => AppError::ServiceUnavailable(
+                "Layanan AI belum tersedia, admin sedang menyiapkan sesi.".to_string(),
+            ),
+            Self::Busy(_) => {
+                AppError::ServiceUnavailable("upstream sibuk, coba lagi.".to_string())
+            }
+            Self::Timeout(_) => AppError::GatewayTimeout(
+                "Upstream tidak merespons dalam batas waktu.".to_string(),
+            ),
+            other => AppError::Internal(format!("upstream gagal: {other}")),
+        }
     }
 }
 
@@ -73,15 +147,14 @@ impl Muse2ApiClient {
     }
 
     /// Panggil POST {base}/v1/chat/completions dengan streaming SSE.
-    /// Mengembalikan response reqwest mentah — handler yang membaca
-    /// bytes-nya, meneruskan tiap baris SSE ke client, dan merangkai
-    /// jawaban lengkap dari `choices[0].delta.content`.
-    /// `timeout`: 55 detik — di bawah batas umum reverse proxy 60 detik.
+    /// Status non-2xx dicek DI SINI (eager) supaya route bisa membalas
+    /// HTTP error sebelum SSE dimulai — perilaku sama seperti sebelumnya.
     pub async fn chat_completions_stream(
         &self,
         upstream_model: &str,
         messages: &[UpstreamMessage],
-    ) -> Result<reqwest::Response, UpstreamError> {
+        _ctx: &ChatContext,
+    ) -> Result<UpstreamStream, UpstreamError> {
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(55))
             .build()?;
@@ -95,7 +168,18 @@ impl Muse2ApiClient {
             }))
             .send()
             .await?;
-        Ok(resp)
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(UpstreamError::Http(
+                status,
+                body.chars().take(200).collect(),
+            ));
+        }
+        let stream = resp
+            .bytes_stream()
+            .map(|item| item.map_err(UpstreamError::Transport));
+        Ok(Box::pin(stream))
     }
 
     /// Panggil upstream tanpa streaming (stream=false). Dipakai handler
@@ -104,6 +188,7 @@ impl Muse2ApiClient {
         &self,
         upstream_model: &str,
         messages: &[UpstreamMessage],
+        _ctx: &ChatContext,
     ) -> Result<Value, UpstreamError> {
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(55))
@@ -123,39 +208,6 @@ impl Muse2ApiClient {
     }
 }
 
-/// Client native ke muse.ai (Modul 10, Fase 2).
-/// FASE 1: STUB — semua pemanggilan mengembalikan error yang jelas.
-/// Implementasi penuh (Chromium via CDP, alokasi cookie tetap,
-/// fallback berurutan dalam set, antrean per cookie) dibangun di Fase 2.
-#[derive(Debug, Clone)]
-pub struct NativeClient;
-
-impl NativeClient {
-    pub async fn chat_completions_stream(
-        &self,
-        _upstream_model: &str,
-        _messages: &[UpstreamMessage],
-    ) -> Result<reqwest::Response, UpstreamError> {
-        Err(UpstreamError::NotImplemented(
-            "client native belum diimplementasikan (Modul 10 Fase 2) — \
-             UPSTREAM_MODE masih muse2api sampai cutover"
-                .to_string(),
-        ))
-    }
-
-    pub async fn chat_completions_once(
-        &self,
-        _upstream_model: &str,
-        _messages: &[UpstreamMessage],
-    ) -> Result<Value, UpstreamError> {
-        Err(UpstreamError::NotImplemented(
-            "client native belum diimplementasikan (Modul 10 Fase 2) — \
-             UPSTREAM_MODE masih muse2api sampai cutover"
-                .to_string(),
-        ))
-    }
-}
-
 /// Dispatch upstream: routes memanggil enum ini tanpa peduli mode.
 #[derive(Debug, Clone)]
 pub enum UpstreamClient {
@@ -164,9 +216,11 @@ pub enum UpstreamClient {
 }
 
 impl UpstreamClient {
-    pub fn from_config(cfg: &Config) -> Self {
+    pub fn from_config(cfg: &Config, pool: PgPool) -> Self {
         match cfg.upstream_mode {
-            UpstreamMode::Native => Self::Native(NativeClient),
+            UpstreamMode::Native => {
+                Self::Native(NativeClient::new(pool, Arc::new(cfg.clone())))
+            }
             UpstreamMode::Muse2Api => Self::Muse2Api(Muse2ApiClient::new(cfg)),
         }
     }
@@ -175,10 +229,11 @@ impl UpstreamClient {
         &self,
         upstream_model: &str,
         messages: &[UpstreamMessage],
-    ) -> Result<reqwest::Response, UpstreamError> {
+        ctx: &ChatContext,
+    ) -> Result<UpstreamStream, UpstreamError> {
         match self {
-            Self::Muse2Api(c) => c.chat_completions_stream(upstream_model, messages).await,
-            Self::Native(c) => c.chat_completions_stream(upstream_model, messages).await,
+            Self::Muse2Api(c) => c.chat_completions_stream(upstream_model, messages, ctx).await,
+            Self::Native(c) => c.chat_stream(messages, ctx).await,
         }
     }
 
@@ -186,10 +241,11 @@ impl UpstreamClient {
         &self,
         upstream_model: &str,
         messages: &[UpstreamMessage],
+        ctx: &ChatContext,
     ) -> Result<Value, UpstreamError> {
         match self {
-            Self::Muse2Api(c) => c.chat_completions_once(upstream_model, messages).await,
-            Self::Native(c) => c.chat_completions_once(upstream_model, messages).await,
+            Self::Muse2Api(c) => c.chat_completions_once(upstream_model, messages, ctx).await,
+            Self::Native(c) => c.chat_once(messages, ctx).await,
         }
     }
 }

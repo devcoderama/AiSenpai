@@ -1,0 +1,657 @@
+// Client native ke muse.ai (Modul 10 Fase 2, §9.2 desain).
+// Mengorkestrasi: resolve pin/assignment (§5) -> kunci mutex cookie +
+// semaphore -> session probe (bila basi) -> browser CDP -> SSE.
+//
+// Bentuk SSE yang dihasilkan SAMA seperti muse2api (§1.7): delta role
+// dulu, lalu delta content, lalu finish_reason "stop", lalu [DONE];
+// error di tengah stream menjadi SSE {"error": {...}}.
+// Error SEBELUM stream dimulai (tidak ada cookie sehat sama sekali)
+// dikembalikan sebagai Err -> route membalas HTTP error (429/502/503).
+// Error sesudah stream dimulai (kuota di tengah jawaban, timeout)
+// dikirim sebagai SSE error + stream ditutup — web client lalu fallback
+// ke non-stream (perilaku streamChat yang sudah ada).
+//
+// KEAMANAN: header cookie didekripsi dari DB di memori saja (cookie_crypto
+// + COOKIE_ENC_KEY); nilai cookie TIDAK PERNAH ditulis ke log, respons
+// API, atau audit detail.
+
+use std::pin::Pin;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures_util::Stream;
+use futures_util::StreamExt as _;
+use serde_json::Value;
+use sqlx::PgPool;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::models::cookies;
+use crate::services::cookie_crypto;
+use crate::services::upstream::{chunk_content, ChatContext, UpstreamError, UpstreamMessage};
+
+use super::browser::{run_browser_chat, BrowserEvent, BrowserOutcome};
+use super::pool::{self, NativePool};
+use super::prompt::fold_prompt;
+use super::session::probe_session;
+
+/// Session probe dianggap basi bila terakhir dicek > 10 menit lalu
+/// (§9.2 langkah 3 — meniru cache pembaruan muse2api).
+const SESSION_PROBE_STALE_SECS: i64 = 600;
+
+/// Hasil uji chat admin (POST /api/admin/cookies/{id}/test-chat).
+#[derive(Debug, Clone)]
+pub struct TestChatResult {
+    pub ok: bool,
+    pub first_token_ms: Option<u64>,
+    pub snippet: String,
+    pub detail: Option<String>,
+}
+
+/// Rencana chat: cookie awal + konteks pemanggil.
+#[derive(Debug, Clone)]
+struct ChatPlan {
+    user_id: Option<Uuid>,
+    role: String,
+    conversation_id: Option<Uuid>,
+    start_cookie: Uuid,
+}
+
+/// Client native (satu instance per proses server).
+#[derive(Debug, Clone)]
+pub struct NativeClient {
+    pool: PgPool,
+    config: Arc<Config>,
+    native_pool: Arc<NativePool>,
+}
+
+impl NativeClient {
+    pub fn new(pool: PgPool, config: Arc<Config>) -> Self {
+        let native_pool = Arc::new(NativePool::new(config.native_concurrency));
+        Self {
+            pool,
+            config,
+            native_pool,
+        }
+    }
+
+    /// Tentukan cookie awal untuk satu request chat (§5.2).
+    /// - Conversation ada + pin tersimpan -> pin itu.
+    /// - Conversation baru -> pilih pin + SIMPAN pin-nya.
+    /// - /v1 (tanpa conversation) -> pilih cookie, tanpa menyimpan pin.
+    /// Err(NoCookie) bila tidak ada cookie sehat sama sekali.
+    async fn resolve_plan(&self, ctx: &ChatContext) -> Result<ChatPlan, UpstreamError> {
+        let no_cookie = || {
+            UpstreamError::NoCookie(
+                "Layanan AI belum tersedia, admin sedang menyiapkan sesi".to_string(),
+            )
+        };
+        match ctx.conversation_id {
+            Some(cid) => {
+                let pin = cookies::get_conversation_pin(&self.pool, cid)
+                    .await
+                    .map_err(|e| UpstreamError::Browser(format!("gagal membaca pin: {e}")))?;
+                let start = match pin {
+                    Some(p) => p,
+                    None => {
+                        let picked = pool::pick_pin_for_new_conversation(
+                            &self.pool,
+                            ctx.user_id,
+                            &ctx.role,
+                        )
+                        .await
+                        .map_err(|e| UpstreamError::Browser(format!("gagal memilih cookie: {e}")))?
+                        .ok_or_else(no_cookie)?;
+                        cookies::set_conversation_pin(&self.pool, cid, picked)
+                            .await
+                            .map_err(|e| UpstreamError::Browser(format!("gagal menyimpan pin: {e}")))?;
+                        picked
+                    }
+                };
+                Ok(ChatPlan {
+                    user_id: ctx.user_id,
+                    role: ctx.role.clone(),
+                    conversation_id: Some(cid),
+                    start_cookie: start,
+                })
+            }
+            None => {
+                let picked = pool::pick_pin_for_new_conversation(&self.pool, ctx.user_id, &ctx.role)
+                    .await
+                    .map_err(|e| UpstreamError::Browser(format!("gagal memilih cookie: {e}")))?
+                    .ok_or_else(no_cookie)?;
+                Ok(ChatPlan {
+                    user_id: ctx.user_id,
+                    role: ctx.role.clone(),
+                    conversation_id: None,
+                    start_cookie: picked,
+                })
+            }
+        }
+    }
+
+    /// Stream SSE (baris `data: ...`) untuk satu request chat.
+    /// Setup murah (resolve pin) jalan sinkron di sini — gagal di sini
+    /// berarti HTTP error langsung. Browser + polling jalan di task latar.
+    pub async fn chat_stream(
+        &self,
+        messages: &[UpstreamMessage],
+        ctx: &ChatContext,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<Bytes, UpstreamError>> + Send>>, UpstreamError>
+    {
+        let prompt = fold_prompt(messages);
+        let plan = self.resolve_plan(ctx).await?;
+        let (tx, rx) = mpsc::channel::<String>(64);
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.drive_chat(plan, prompt, tx).await;
+        });
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv()
+                .await
+                .map(|item| (Ok::<Bytes, UpstreamError>(Bytes::from(item)), rx))
+        });
+        Ok(Box::pin(stream))
+    }
+
+    /// Chat non-stream: jalankan stream yang sama, rangkai jawabannya,
+    /// kembalikan JSON chat.completion ala OpenAI (usage 0 — estimasi
+    /// dihitung route, sama seperti path muse2api).
+    pub async fn chat_once(
+        &self,
+        messages: &[UpstreamMessage],
+        ctx: &ChatContext,
+    ) -> Result<Value, UpstreamError> {
+        let mut stream = self.chat_stream(messages, ctx).await?;
+        let mut full = String::new();
+        let mut buffer = String::new();
+        while let Some(item) = stream.next().await {
+            let bytes = item?;
+            let text = String::from_utf8_lossy(&bytes);
+            buffer.push_str(&text);
+            while let Some(pos) = buffer.find('\n') {
+                let line: String = buffer.drain(..=pos).collect();
+                let line = line.trim_end().to_string();
+                if line.is_empty() {
+                    continue;
+                }
+                let Some(payload) = line.strip_prefix("data:").map(|s| s.trim_start()) else {
+                    continue;
+                };
+                if payload == "[DONE]" {
+                    break;
+                }
+                if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                    if let Some(err) = value.get("error") {
+                        let t = err
+                            .get("type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("server_error");
+                        let m = err
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("upstream gagal")
+                            .to_string();
+                        return Err(match t {
+                            "quota_exceeded" => UpstreamError::QuotaExhausted(m),
+                            "session_dead" => UpstreamError::SessionDead(m),
+                            "timeout" => UpstreamError::Timeout(m),
+                            _ => UpstreamError::Browser(m),
+                        });
+                    }
+                }
+                if let Some(content) = chunk_content(&line) {
+                    full.push_str(&content);
+                }
+            }
+        }
+        Ok(serde_json::json!({
+            "id": format!("chatcmpl-{}", Uuid::new_v4()),
+            "object": "chat.completion",
+            "created": chrono::Utc::now().timestamp(),
+            "model": "muse-spark",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": full},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        }))
+    }
+
+    /// Uji chat penuh untuk satu cookie (endpoint admin test-chat, §7):
+    /// kirim prompt "ping", tunggu token pertama, maks 60 dtk.
+    pub async fn test_chat(
+        &self,
+        cookie_id: Uuid,
+        prompt: &str,
+    ) -> Result<TestChatResult, UpstreamError> {
+        let key = self.config.cookie_enc_key.ok_or_else(|| {
+            UpstreamError::Browser(
+                "COOKIE_ENC_KEY belum dikonfigurasi di server".to_string(),
+            )
+        })?;
+        let Some((ciphertext, nonce)) = cookies::get_cookie_ciphertext(&self.pool, cookie_id).await
+        else {
+            return Err(UpstreamError::NoCookie(
+                "cookie tidak ditemukan".to_string(),
+            ));
+        };
+        let header = decrypt_header(&key, &ciphertext, &nonce)?;
+        let _lock = self
+            .native_pool
+            .lock_cookie(cookie_id)
+            .await
+            .map_err(UpstreamError::Busy)?;
+        let _permit = self
+            .native_pool
+            .semaphore()
+            .acquire_owned()
+            .await
+            .map_err(|_| UpstreamError::Busy("semaphore native ditutup".to_string()))?;
+        // Config uji: timeout absolut 60 dtk (bukan 300 dtk).
+        let mut test_cfg = (*self.config).clone();
+        test_cfg.native_chat_timeout_secs = 60;
+        let (btx, mut brx) = mpsc::channel::<BrowserEvent>(64);
+        let page_url = test_cfg.muse_chat_url.clone();
+        let header_clone = header.clone();
+        let prompt_owned = prompt.to_string();
+        let handle = tokio::spawn(async move {
+            run_browser_chat(&test_cfg, &header_clone, &prompt_owned, &page_url, btx).await
+        });
+        // Kuras channel (delta tidak dipakai di sini — snippet diambil
+        // dari full_text hasil akhir).
+        while let Some(_ev) = brx.recv().await {}
+        let outcome = handle
+            .await
+            .map_err(|e| UpstreamError::Browser(format!("task browser gagal: {e}")))?;
+        let result = outcome?;
+        let snippet: String = result.full_text.chars().take(200).collect();
+        Ok(TestChatResult {
+            ok: result.first_token_ms.is_some() && result.outcome == BrowserOutcome::Done,
+            first_token_ms: result.first_token_ms,
+            snippet,
+            detail: match result.outcome {
+                BrowserOutcome::Done => None,
+                BrowserOutcome::QuotaBeforeYield | BrowserOutcome::QuotaMidStream => {
+                    Some("kuota akun upstream habis".to_string())
+                }
+                BrowserOutcome::SessionDead => Some("sesi mati (login gagal di browser)".to_string()),
+                BrowserOutcome::Timeout => {
+                    Some("token pertama tidak datang dalam batas waktu".to_string())
+                }
+            },
+        })
+    }
+
+    /// Mesin utama: kirim baris SSE ke `tx` (role delta -> delta content
+    /// -> finish/[DONE], atau SSE error). Fallback berurutan di dalam set
+    /// bila cookie pin habis/mati SEBELUM ada chunk yang di-yield (§5.2).
+    async fn drive_chat(
+        &self,
+        plan: ChatPlan,
+        prompt: String,
+        tx: mpsc::Sender<String>,
+    ) {
+        let _ = tx.send(sse_role_line()).await;
+        let mut current = plan.start_cookie;
+        let mut tried: Vec<Uuid> = Vec::new();
+        let mut last_failure: Option<UpstreamError> = None;
+
+        loop {
+            // Cookie yang sudah ditandai tidak aktif (oleh health check /
+            // percobaan sebelumnya) langsung dilewati — tanpa browser.
+            let meta = pool::get_cookie_meta(&self.pool, current).await;
+            let Some(meta) = meta else {
+                last_failure = Some(UpstreamError::NoCookie(
+                    "cookie tidak ditemukan".to_string(),
+                ));
+                match self.advance(&plan, current, &mut tried).await
+                {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => break,
+                }
+            };
+            if meta.status != "active" {
+                last_failure = Some(UpstreamError::SessionDead(format!(
+                    "cookie {} status {}",
+                    meta.label, meta.status
+                )));
+                match self.advance(&plan, current, &mut tried).await
+                {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+
+            // Kunci mutex cookie (antre max 60 dtk) + semaphore global.
+            let lock = match self.native_pool.lock_cookie(current).await {
+                Ok(g) => g,
+                Err(e) => {
+                    let _ = tx
+                        .send(sse_error_line("server_error", "upstream sibuk, coba lagi"))
+                        .await;
+                    tracing::warn!("native chat: {e}");
+                    return;
+                }
+            };
+            let permit = match self.native_pool.semaphore().acquire_owned().await {
+                Ok(p) => p,
+                Err(_) => {
+                    let _ = tx
+                        .send(sse_error_line("server_error", "upstream sibuk, coba lagi"))
+                        .await;
+                    return;
+                }
+            };
+
+            // Dekripsi header (di memori saja).
+            let key = match self.config.cookie_enc_key {
+                Some(k) => k,
+                None => {
+                    let _ = tx
+                        .send(sse_error_line(
+                            "server_error",
+                            "COOKIE_ENC_KEY belum dikonfigurasi di server",
+                        ))
+                        .await;
+                    return;
+                }
+            };
+            let header = match cookies::get_cookie_ciphertext(&self.pool, current).await {
+                Some((ct, nonce)) => match decrypt_header(&key, &ct, &nonce) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let _ = tx.send(sse_error_line("server_error", &e.to_string())).await;
+                        return;
+                    }
+                },
+                None => {
+                    let _ = tx
+                        .send(sse_error_line("server_error", "cookie tidak ditemukan"))
+                        .await;
+                    return;
+                }
+            };
+
+            // Session probe bila basi (>10 menit sejak cek terakhir).
+            let stale = meta
+                .last_checked_at
+                .map(|t| chrono::Utc::now() - t > chrono::Duration::seconds(SESSION_PROBE_STALE_SECS))
+                .unwrap_or(true);
+            if stale {
+                let client = reqwest::Client::new();
+                let probe = probe_session(
+                    &client,
+                    &self.config.muse_session_url,
+                    &self.config.muse_wake_url,
+                    &header,
+                )
+                .await;
+                if !probe.alive {
+                    let (status, _) = if probe.http_status == Some(401) {
+                        ("dead", "sesi mati (401 dari muse.ai)")
+                    } else if probe.http_status == Some(403)
+                        || (probe.http_status == Some(200) && probe.error.is_some())
+                    {
+                        ("blocked", "akses ditolak muse.ai")
+                    } else {
+                        ("", "")
+                    };
+                    if !status.is_empty() {
+                        let _ = cookies::update_cookie_health(
+                            &self.pool,
+                            current,
+                            Some(status),
+                            probe.error.as_deref(),
+                            probe.rotation_noted,
+                        )
+                        .await;
+                        last_failure = Some(UpstreamError::SessionDead(
+                            probe.error.unwrap_or_else(|| "sesi mati".to_string()),
+                        ));
+                    }
+                    // Bila probe gagal karena jaringan (http_status None),
+                    // JANGAN tandai mati — lanjut ke browser, login wall
+                    // yang akan memutuskan.
+                    if probe.http_status.is_some() {
+                        drop(permit);
+                        drop(lock);
+                        match self.advance(&plan, current, &mut tried).await {
+                            Some(next) => {
+                                current = next;
+                                continue;
+                            }
+                            None => break,
+                        }
+                    }
+                }
+            }
+
+            // Jalankan browser (deltas mengalir lewat channel).
+            let (btx, mut brx) = mpsc::channel::<BrowserEvent>(64);
+            let cfg = Arc::clone(&self.config);
+            let page_url = cfg.muse_chat_url.clone();
+            let header_clone = header.clone();
+            let prompt_clone = prompt.clone();
+            let handle = tokio::spawn(async move {
+                run_browser_chat(&cfg, &header_clone, &prompt_clone, &page_url, btx).await
+            });
+            let mut yielded_any = false;
+            while let Some(ev) = brx.recv().await {
+                match ev {
+                    BrowserEvent::Delta(d) => {
+                        yielded_any = true;
+                        if tx.send(sse_content_line(&d)).await.is_err() {
+                            break;
+                        }
+                    }
+                    BrowserEvent::Error { error_type, message } => {
+                        let _ = tx.send(sse_error_line(&error_type, &message)).await;
+                    }
+                }
+            }
+            let outcome = handle
+                .await
+                .map_err(|e| UpstreamError::Browser(format!("task browser gagal: {e}")));
+            // Lepas kunci + semaphore SEBELUM lanjut (drop eksplisit).
+            drop(permit);
+            drop(lock);
+
+            let result = match outcome {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    let _ = tx
+                        .send(sse_error_line("server_error", &e.to_string()))
+                        .await;
+                    return;
+                }
+                Err(e) => {
+                    let _ = tx.send(sse_error_line("server_error", &e.to_string())).await;
+                    return;
+                }
+            };
+
+            match result.outcome {
+                BrowserOutcome::Done => {
+                    let _ = cookies::touch_cookie_usage(&self.pool, current).await;
+                    let _ = tx.send(sse_finish_line()).await;
+                    let _ = tx.send(sse_done_line()).await;
+                    return;
+                }
+                BrowserOutcome::QuotaBeforeYield => {
+                    let _ = cookies::update_cookie_health(
+                        &self.pool,
+                        current,
+                        Some("rate_limited"),
+                        Some("kuota akun upstream habis"),
+                        false,
+                    )
+                    .await;
+                    last_failure = Some(UpstreamError::QuotaExhausted(
+                        "Kuota akun upstream habis.".to_string(),
+                    ));
+                    match self.advance(&plan, current, &mut tried).await {
+                        Some(next) => {
+                            current = next;
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                BrowserOutcome::QuotaMidStream => {
+                    // Error SSE sudah dikirim browser; pin dimajukan untuk
+                    // request BERIKUTNYA (§5.2 langkah 3).
+                    let _ = cookies::update_cookie_health(
+                        &self.pool,
+                        current,
+                        Some("rate_limited"),
+                        Some("kuota akun upstream habis"),
+                        false,
+                    )
+                    .await;
+                    self.advance_pin_only(&plan, current).await;
+                    return;
+                }
+                BrowserOutcome::SessionDead => {
+                    let _ = cookies::update_cookie_health(
+                        &self.pool,
+                        current,
+                        Some("dead"),
+                        Some("sesi mati (login gagal di browser)"),
+                        false,
+                    )
+                    .await;
+                    last_failure = Some(UpstreamError::SessionDead(
+                        "Sesi upstream mati.".to_string(),
+                    ));
+                    if !yielded_any {
+                        match self.advance(&plan, current, &mut tried).await {
+                            Some(next) => {
+                                current = next;
+                                continue;
+                            }
+                            None => break,
+                        }
+                    }
+                    let _ = tx
+                        .send(sse_error_line("session_dead", "Sesi upstream mati."))
+                        .await;
+                    self.advance_pin_only(&plan, current).await;
+                    return;
+                }
+                BrowserOutcome::Timeout => {
+                    let _ = tx
+                        .send(sse_error_line(
+                            "timeout",
+                            "Upstream tidak merespons dalam batas waktu.",
+                        ))
+                        .await;
+                    return;
+                }
+            }
+        }
+
+        // Seluruh set habis — SSE error terakhir, tanpa [DONE].
+        let (error_type, message) = match &last_failure {
+            Some(UpstreamError::QuotaExhausted(m)) => ("quota_exceeded", m.clone()),
+            Some(UpstreamError::SessionDead(m)) => ("session_dead", m.clone()),
+            Some(UpstreamError::NoCookie(m)) => ("server_error", m.clone()),
+            _ => (
+                "server_error",
+                "Sesi upstream habis, admin sedang memperbaikinya.".to_string(),
+            ),
+        };
+        let _ = tx.send(sse_error_line(error_type, &message)).await;
+    }
+
+    /// Pindah ke slot berikutnya dalam set (§5.2): majukan pin
+    /// conversation (bila ada) + kembalikan cookie berikutnya. None bila
+    /// set habis. `tried` dicatat supaya cookie yang gagal tidak dicoba
+    /// dua kali dalam request yang sama.
+    async fn advance(
+        &self,
+        plan: &ChatPlan,
+        current: Uuid,
+        tried: &mut Vec<Uuid>,
+    ) -> Option<Uuid> {
+        if !tried.contains(&current) {
+            tried.push(current);
+        }
+        let next = pool::next_fallback_cookie(
+            &self.pool,
+            plan.user_id,
+            &plan.role,
+            current,
+            tried,
+        )
+        .await
+        .ok()
+        .flatten()?;
+        if let Some(cid) = plan.conversation_id {
+            let _ = cookies::set_conversation_pin(&self.pool, cid, next).await;
+        }
+        Some(next)
+    }
+
+    /// Majukan pin saja (untuk request berikutnya) tanpa mengembalikan
+    /// cookie — dipakai saat error terjadi di tengah stream.
+    async fn advance_pin_only(&self, plan: &ChatPlan, current: Uuid) {
+        let tried = vec![current];
+        if let Ok(Some(next)) = pool::next_fallback_cookie(
+            &self.pool,
+            plan.user_id,
+            &plan.role,
+            current,
+            &tried,
+        )
+        .await
+        {
+            if let Some(cid) = plan.conversation_id {
+                let _ = cookies::set_conversation_pin(&self.pool, cid, next).await;
+            }
+        }
+    }
+}
+
+/// Dekripsi header cookie (di memori). Pesan error tidak mengandung isi.
+fn decrypt_header(
+    key: &[u8; 32],
+    ciphertext: &[u8],
+    nonce: &[u8],
+) -> Result<String, UpstreamError> {
+    let bytes = cookie_crypto::decrypt(key, nonce, ciphertext)
+        .map_err(UpstreamError::Browser)?;
+    String::from_utf8(bytes)
+        .map_err(|_| UpstreamError::Browser("header cookie tersimpan bukan UTF-8".to_string()))
+}
+
+fn sse_role_line() -> String {
+    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n".to_string()
+}
+
+fn sse_content_line(content: &str) -> String {
+    let value = serde_json::json!({"choices": [{"delta": {"content": content}}]});
+    format!("data: {value}\n")
+}
+
+fn sse_finish_line() -> String {
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n".to_string()
+}
+
+fn sse_done_line() -> String {
+    "data: [DONE]\n".to_string()
+}
+
+fn sse_error_line(error_type: &str, message: &str) -> String {
+    let value = serde_json::json!({"error": {"type": error_type, "message": message}});
+    format!("data: {value}\n")
+}
+

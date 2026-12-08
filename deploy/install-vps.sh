@@ -86,6 +86,30 @@ else
 fi
 systemctl enable --now postgresql >/dev/null 2>&1 || service postgresql start
 
+# --- 1b. Chromium untuk Modul 10 native upstream (Fase 2) -------------
+# Client native mengendalikan Chromium headless lewat CDP — tanpa
+# browser ini, UPSTREAM_MODE=native tidak bisa chat (mode muse2api
+# tetap jalan). Ubuntu 24.04 TIDAK menyediakan chromium sebagai .deb
+# (paketnya dialihkan ke snap — tidak cocok untuk server), jadi pasang
+# Google Chrome resmi (.deb). Langkah ini TIDAK PERNAH menggagalkan
+# installer: bila unduhan/install gagal, hanya peringatan yang tampil
+# dan mode muse2api tetap bisa dipakai.
+if command -v google-chrome chromium chromium-browser >/dev/null 2>&1; then
+  say "Chrome/Chromium sudah ada — dilewati."
+else
+  say "Memasang Google Chrome (untuk client native Modul 10)…"
+  if curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/google-chrome.deb 2>/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/google-chrome.deb >/dev/null 2>&1 \
+      || { DEBIAN_FRONTEND=noninteractive apt-get install -f -y -qq >/dev/null 2>&1 || true; dpkg -i /tmp/google-chrome.deb >/dev/null 2>&1 || true; }
+    rm -f /tmp/google-chrome.deb
+  fi
+  if command -v google-chrome >/dev/null 2>&1; then
+    say "Chrome terpasang: $(google-chrome --version 2>/dev/null || echo '?')"
+  else
+    say "PERINGATAN: Google Chrome gagal dipasang — UPSTREAM_MODE=native belum bisa dipakai (tetap jalan dengan muse2api). Coba lagi nanti: curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/gc.deb && apt-get install -y /tmp/gc.deb"
+  fi
+fi
+
 # --- 2. User sistem ----------------------------------------------------
 id aisenpai >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin aisenpai
 mkdir -p "$APP_DIR" "$ENV_DIR" "$APP_DIR/backups"

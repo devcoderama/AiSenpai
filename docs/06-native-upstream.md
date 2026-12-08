@@ -1,6 +1,6 @@
 # 06 — Native Upstream: ganti muse2api dengan client Rust native ke muse.ai
 
-- **Status:** DRAFT desain — riset + rancangan saja. Belum ada kode yang diubah, belum ada migrasi yang diterapkan.
+- **Status:** Desain + **Fase 1 SELESAI (live di VPS 8 Des ~06:12 WIB)** + **Fase 2 SELESAI (implementasi lokal 8 Des ~07:30 WIB, BELUM di-push, BELUM deploy — verifikasi lokal saja, lihat `docs/05-code-structure.md` butir 17)**. Default tetap `UPSTREAM_MODE=muse2api` — tidak ada cutover.
 - **Tanggal:** 2026-12-08
 - **Acuan riset:** muse2api v1.6.12 (repo `devcoderama/muse2api`, dibaca dari source; TIDAK ada nilai cookie asli yang disalin ke dokumen ini — hanya NAMA cookie dan struktur).
 - **Keputusan Rams yang sudah masuk ke desain ini (8 Des 05:27, 05:31 + 05:42 WIB):**
@@ -745,6 +745,7 @@ statistik).
 | `DELETE /api/admin/cookies/{id}` | Hapus cookie. | **Ditolak 409** bila masih ada assignment atau conversation yang pin ke cookie ini (admin harus re-assign dulu — ini menjaga `ON DELETE RESTRICT`). Hapus hanya bila sudah tidak dirujuk. Alternatif yang ditolak: hapus paksa + assignment menggantung (akan membuat user tidak bisa chat tanpa jejak yang jelas). |
 | `POST /api/admin/cookies/{id}/test` | Uji sesi (cepat, HTTP saja): `GET /api/session` + bila perlu `POST /api/hatch/vm/wake`. | Respons: `{ok, vm_state, status_baru, detail}`. Tidak membuka browser. |
 | `POST /api/admin/cookies/{id}/test-chat` | Uji chat penuh via browser (kirim prompt "ping", tunggu token pertama, timeout 60 dtk). | Respons: `{ok, first_token_ms, snippet}` atau error. Memakai satu slot semaphore global. |
+| `GET /api/admin/cookies/{id}/usage` | Cek sisa token/kuota upstream cookie ini (probe Server Action RSC, §15). | Respons: `{cookie_id, label, status, usage: {status: sufficient \| exhausted \| unknown, subscription_type, tier{...}, usage{...}, topupBalance, topupTotal, topupRowValueLabel, note}}` — angka MENTAH apa adanya. `unknown` = bentuk respons tak dikenal, BUKAN vonis mati; tidak mengubah status cookie. |
 | `POST /api/admin/cookies/{id}/refresh` | Paksa pembaruan sesi sekarang (`/api/session` + wake bila perlu). | Respons status baru. |
 | `GET /api/admin/users/{id}/cookies` | Lihat assignment (set tetap) satu user. | `{user_id, email, role, cookies: [{cookie_id, label, slot, status, assigned_at}]}`. |
 | `POST /api/admin/users/{id}/cookies` | **Re-assign manual / tambah assignment** (satu-satunya cara assignment berubah). | Body: `{cookie_id, slot?}`. Validasi: cookie harus `active`; slot 1..5; user VIP max 5, free max 1 (bila penuh, admin harus melepas dulu). |
@@ -926,14 +927,18 @@ POST /api/chat (tidak berubah) / POST /v1/chat/completions (tidak berubah)
 | `MUSE2API_KEY` | Tetap selama fase dual-path; **dicabut setelah cutover**. Selama dual-path, hanya wajib bila `UPSTREAM_MODE=muse2api`. |
 | `UPSTREAM_MODE` | **BARU.** `muse2api` (default) atau `native`. Satu-satunya saklar cutover. |
 | `COOKIE_ENC_KEY` | **BARU, wajib saat mode native.** Base64 32 byte; dibuat installer (`openssl rand -base64 32`), disimpan di `/etc/aisenpai/backend.env` mode 600. |
-| `NATIVE_CHROMIUM_PATH` | BARU, opsional (default auto-detect `/usr/bin/chromium`). |
-| `NATIVE_CDP_PORT` | BARU, opsional (default 19210, sama seperti muse2api). |
-| `NATIVE_CHAT_TIMEOUT_SECS` | BARU, opsional (default 300). |
-| `NATIVE_FIRST_TOKEN_TIMEOUT_SECS` | BARU, opsional (default 40). |
+| `NATIVE_CHROMIUM_PATH` | BARU, opsional (default auto-detect: `google-chrome`, `chromium`, cache Playwright). |
+| `NATIVE_CDP_PORT` | Direncanakan di desain awal; **TIDAK diimplementasikan di Fase 2** (satu browser per request, port CDP dipilih Chromium sendiri). |
+| `NATIVE_CHAT_TIMEOUT_SECS` | BARU, opsional (default 300, min 60). |
+| `NATIVE_FIRST_TOKEN_TIMEOUT_SECS` | BARU, opsional (default 40, min 5). |
 | `NATIVE_CONCURRENCY` | BARU, opsional (default 4 — semaphore global; RAM VPS bebas 6 GB, jawaban Q4 8 Des 05:42 WIB). |
-| `NATIVE_KEEPALIVE_INTERVAL_SECS` | BARU, opsional (default 900 = 15 menit). |
+| `NATIVE_KEEPALIVE_INTERVAL_SECS` | Direncanakan di desain awal; **TIDAK diimplementasikan** — health check memakai konstanta internal 15 menit (`HEALTH_CHECK_INTERVAL_SECS`). |
+| `MUSE_TOKEN_PROBE_URL` | BARU (Fase 2), opsional — override URL probe sisa token, HANYA untuk tes mock lokal; kosong = produksi `https://muse.ai/` (§15). |
+| `MUSE_CHAT_URL` / `MUSE_SESSION_URL` / `MUSE_WAKE_URL` | BARU (Fase 1–2), opsional — override URL muse.ai, HANYA untuk tes mock lokal; kosong = produksi. |
 
-Perubahan installer (`deploy/install-vps.sh`): pasang paket `chromium`,
+Perubahan installer (`deploy/install-vps.sh`): pasang Google Chrome
+`.deb` resmi (Ubuntu 24.04 tidak menyediakan chromium `.deb` —
+dialihkan ke snap; langkah non-fatal, gagal → peringatan saja),
 hasilkan `COOKIE_ENC_KEY` bila belum ada (jangan menimpa yang sudah ada
 — kunci lama dibutuhkan untuk mendekripsi cookie yang tersimpan!),
 tulis `UPSTREAM_MODE=muse2api` sebagai default awal.
@@ -949,15 +954,21 @@ muse2api eksternal. Rams bisa mulai menambah cookie dari dashboard dan
 melihat statusnya (health check jalan dalam mode "amati saja" — probe
 `/api/session` tanpa dipakai chat).
 
-**Fase 2 — Native client di samping path lama.**
-Modul `services/native/*` (§9.1) + Chromium di VPS (installer).
-`UPSTREAM_MODE=native` hanya diuji di environment dev / dengan cookie
-uji (akun muse.ai khusus tes, bukan akun produksi). Cookie akun tes
-tersedia banyak (jawaban Rams Q6, 8 Des 05:42 WIB) — Fase 2 tidak
-terblokir soal cookie tes. Chat diuji:
+**Fase 2 — Native client di samping path lama. ✅ SELESAI (implementasi
+lokal 8 Des ~07:30 WIB, BELUM di-push, BELUM deploy — verifikasi lokal
+saja, lihat `docs/05-code-structure.md` butir 17).**
+Modul `services/native/*` (§9.1) + Chromium di VPS (installer) +
+probe sisa token (§15). `UPSTREAM_MODE=native` hanya diuji di
+environment dev / dengan cookie uji (akun muse.ai khusus tes, bukan
+akun produksi). Cookie akun tes tersedia banyak (jawaban Rams Q6,
+8 Des 05:42 WIB) — Fase 2 tidak terblokir soal cookie tes. Chat diuji:
 prompt pendek, prompt panjang, multi-turn (histori dilipat), stream
 terputus di tengah (client disconnect → pesan parsial tersimpan),
 error cookie mati (401 buatan), antrean 2 request ke cookie yang sama.
+Yang sudah terbukti lokal (mock, bukan live): health check + probe
+token + chat tamu streaming. Yang MASIH menunggu deploy VPS + cookie
+tes Rams: chat native live, probe token live (tanpa state tree), uji
+`test-chat` live.
 
 **Fase 3 — Uji paralel terbatas.**
 `UPSTREAM_MODE=native` di VPS produksi tapi hanya untuk admin (flag
@@ -1100,6 +1111,89 @@ Fase 5 — yaitu saat service lama masih jalan.
 
 ---
 
+## 15. Probe sisa token upstream (Server Action RSC) — Fase 2
+
+Temuan Rams 8 Des ~07:02 WIB, terverifikasi live lewat Reqable
+(mengamati traffic web client muse.ai). Probe ini BUKAN bagian dari
+protokol muse2api — ini Server Action Next.js yang dipakai halaman
+pengaturan muse.ai untuk menampilkan sisa kuota.
+
+### 15.1 Request
+
+```
+POST https://muse.ai/
+Accept: text/x-component
+content-type: text/plain;charset=UTF-8
+next-action: 406cd44441421b58cea8309747129141947de9f499
+origin: https://muse.ai
+referer: https://muse.ai/thread/<thread-yang-sudah-ada>
+sec-fetch-dest: empty
+sec-fetch-mode: cors
+sec-fetch-site: same-origin
+User-Agent: <Chrome 155 Mac>
+x-deployment-id: dpl_7YPDGj9jaSteMezUq5CcejifZT4i
+Cookie: <header utuh tersimpan>
+Body: [{"includeAgreement":true}]
+```
+
+### 15.2 Respons
+
+Stream RSC (format flight Next.js). Baris `1:{...}` berisi objek
+subscription. Nilai yang teramati 8 Des (akun FREE):
+
+- `success: true`, `subscriptionType: "FREE"`.
+- `tier`: `{tierId: "hatch_free", name: "Muse Free", tierCode: "HATCH_FREE", isPaid: false, rank: 0}`.
+- `usage`: `{state: "METERED", percentUsed: 0, resetsAt: 1797270182 (= 14 Des), quotaStatus: "SUFFICIENT"}`.
+- `statusSubtitle: "Weekly limit resets on Dec 14"`.
+- `topupBalance: 40000000`, `topupTotal: 40000000`, `topupRowValueLabel: "0% used (1B tokens left)"`.
+
+### 15.3 Aturan implementasi (`services/native/token_probe.rs`)
+
+- **Fragilitas — perlakukan sebagai rapuh.** `next-action` dan
+  `x-deployment-id` teramati 8 Des dan **bisa berubah tiap deploy
+  muse.ai**. Bila probe mulai mengembalikan `unknown` untuk SEMUA
+  cookie padahal sesi hidup, kemungkinan besar salah satu nilai ini
+  berubah — amati ulang traffic web client muse.ai dan perbarui
+  konstanta di `token_probe.rs` (bukan di env).
+- **Referer generik, tanpa state tree.** Observasi Rams memakai
+  referer + `next-router-state-tree` sebuah thread yang sudah ada.
+  Backend tidak punya konteks thread, jadi probe memakai referer
+  generik `https://muse.ai/thread/new` TANPA state tree. **Apakah
+  action bekerja seperti itu BELUM TERBUKTI live** — hanya bisa
+  diuji sesudah deploy VPS dengan cookie asli (diuji lokal hanya
+  melawan mock RSC). Bila tidak bekerja: opsi (a) buat thread dulu
+  via CDP lalu pakai URL-nya sebagai referer, atau (b) fallback ke
+  session probe saja (tanpa info kuota).
+- **Habis:** `quotaStatus != "SUFFICIENT"` ATAU `percentUsed >= 100`
+  → `BalanceStatus::Exhausted`.
+- **Unknown (bukan vonis mati):** bentuk respons tak dikenal, HTTP
+  non-2xx, timeout, atau info langganan terbaca tapi tanpa
+  `quotaStatus`/`percentUsed` → `BalanceStatus::Unknown`. Unknown
+  TIDAK menggagalkan chat, TIDAK menandai cookie mati, dan TIDAK
+  mengubah status apa pun — hanya warning di log.
+- **JANGAN pernah menaikkan `expires_at` dari hasil probe** (sama
+  seperti §10: probe hanya mengamati).
+- **JANGAN mengarang semantik `topupBalance` vs "1B tokens left"** —
+  tampilkan angka mentah apa adanya di dashboard + respons API.
+- **Override tes:** `MUSE_TOKEN_PROBE_URL` (env, hanya untuk tes
+  mock lokal; kosong = produksi). Fungsi
+  `check_token_balance(client, url_override, cookie_header)` tidak
+  pernah mengembalikan error — kegagalan apa pun menjadi `Unknown`.
+
+### 15.4 Pemakaian
+
+- **Health check (§10, observe-only):** sesudah session probe
+  melaporkan sesi hidup, jalankan probe token. Habis →
+  `update_cookie_health(status = "rate_limited")` + `last_error`
+  berisi persen/kuota. Unknown → keputusan session probe dibiarkan
+  apa adanya. Cookie yang sudah `dead`/`blocked`/`disabled` tidak
+  di-probe tokennya.
+- **Endpoint admin:** `GET /api/admin/cookies/{id}/usage` (§7) —
+  dekripsi header di memori, probe, kembalikan `TokenBalance` mentah.
+- **Dashboard admin:** kartu "Sisa token upstream" di detail cookie
+  (tombol "Cek sisa token", menampilkan angka mentah + label
+  upstream) — lihat §8.
+
 ## Lampiran — peta file yang disentuh (saat implementasi nanti, bukan sekarang)
 
 | Area | File | Perubahan |
@@ -1110,7 +1204,7 @@ Fase 5 — yaitu saat service lama masih jalan.
 | Backend | `backend/src/routes/admin.rs` | Endpoint §7 |
 | Backend | `backend/src/routes/chat.rs`, `backend/src/routes/openai.rs` | Pin `upstream_cookie_id` saat conversation dibuat; selain itu tidak berubah |
 | Backend | `backend/src/config.rs` | Env §11 |
-| Deploy | `deploy/install-vps.sh` | Pasang `chromium`, hasilkan `COOKIE_ENC_KEY` |
+| Deploy | `deploy/install-vps.sh` | Pasang Google Chrome `.deb` resmi (Fase 2, non-fatal) + hasilkan `COOKIE_ENC_KEY` |
 | Admin-web | `admin-web/src/routes/cookies/...` (baru) | Halaman §8 |
 | Docs | `docs/04-decisions.md` | ADR baru saat implementasi disetujui |
 | Docs | `docs/05-code-structure.md` | Perbarui peta modul |

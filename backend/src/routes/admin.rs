@@ -14,6 +14,7 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::AppState;
@@ -157,6 +158,8 @@ pub async fn list_audit_logs(
 //                                                   dirujuk assignment)
 //   POST   /api/admin/cookies/:id/header         -> ganti header utuh
 //   POST   /api/admin/cookies/:id/test           -> uji sesi (HTTP saja)
+//   POST   /api/admin/cookies/:id/test-chat      -> uji chat penuh (browser)
+//   GET    /api/admin/cookies/:id/usage          -> cek sisa token (probe RSC)
 //   POST   /api/admin/cookies/:id/refresh        -> paksa pembaruan sesi
 //   GET    /api/admin/users/:id/cookies          -> assignment user
 //   POST   /api/admin/users/:id/cookies          -> tambah assignment manual
@@ -166,7 +169,9 @@ pub async fn list_audit_logs(
 use crate::models::cookies;
 use crate::services::cookie_crypto;
 use crate::services::cookie_header::{self, ParsedHeader};
+use crate::services::native::client::NativeClient;
 use crate::services::native::session::{probe_session, SessionProbe};
+use crate::services::native::token_probe::check_token_balance;
 
 /// Kunci enkripsi cookie wajib ada untuk semua endpoint cookie.
 /// (Installer menghasilkannya saat fresh install; bila belum ada,
@@ -526,6 +531,95 @@ pub async fn test_cookie(
         "vm_state": probe.vm_state,
         "status_baru": status_baru,
         "detail": probe.error.unwrap_or_else(|| "sesi hidup".to_string()),
+    })))
+}
+
+/// GET /api/admin/cookies/{id}/usage — cek sisa token/kuota upstream
+/// cookie ini (probe Server Action muse.ai, §15 desain).
+/// Respons berisi angka MENTAH apa adanya (topupBalance/topupTotal +
+/// label upstream) + status: sufficient | exhausted | unknown.
+/// Probe "unknown" TIDAK mengubah status cookie dan TIDAK menggagalkan
+/// apa pun — lihat token_probe.rs.
+pub async fn get_cookie_usage(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let key = require_enc_key(&state)?;
+    let Some(cookie) = cookies::get_cookie(&state.pool, id).await else {
+        return Err(AppError::NotFound("cookie tidak ditemukan".to_string()));
+    };
+    let Some((ciphertext, nonce)) = cookies::get_cookie_ciphertext(&state.pool, id).await else {
+        return Err(AppError::NotFound("cookie tidak ditemukan".to_string()));
+    };
+    let header = cookie_crypto::decrypt(&key, &nonce, &ciphertext)
+        .map_err(AppError::Internal)
+        .and_then(|b| {
+            String::from_utf8(b).map_err(|_| {
+                AppError::Internal("header cookie tersimpan bukan UTF-8".to_string())
+            })
+        })?;
+    let client = reqwest::Client::new();
+    let balance = check_token_balance(
+        &client,
+        state.config.muse_token_probe_url.as_deref(),
+        &header,
+    )
+    .await;
+    Ok(Json(json!({
+        "cookie_id": id,
+        "label": cookie.label,
+        "status": cookie.status,
+        "usage": balance,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct TestChatRequest {
+    pub prompt: Option<String>,
+}
+
+/// POST /api/admin/cookies/{id}/test-chat — uji chat penuh via browser
+/// (§7): kirim prompt (default "ping"), tunggu token pertama, maks 60 dtk.
+/// Memakai satu slot semaphore global. Respons: {ok, first_token_ms,
+/// snippet, detail}. Tidak mengubah pin/assignment apa pun.
+pub async fn test_chat_cookie(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<TestChatRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let Some(cookie) = cookies::get_cookie(&state.pool, id).await else {
+        return Err(AppError::NotFound("cookie tidak ditemukan".to_string()));
+    };
+    let prompt = req
+        .prompt
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| "ping".to_string());
+    let client = NativeClient::new(state.pool.clone(), Arc::clone(&state.config));
+    let result = client
+        .test_chat(id, &prompt)
+        .await
+        .map_err(|e| e.to_app_error())?;
+    models::record_audit_log(
+        &state.pool,
+        admin.0.id,
+        "cookie.test_chat",
+        "upstream_cookie",
+        &id.to_string(),
+        &json!({
+            "label": cookie.label,
+            "ok": result.ok,
+            "first_token_ms": result.first_token_ms,
+            "actor_email": admin.0.email,
+        }),
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": result.ok,
+        "first_token_ms": result.first_token_ms,
+        "snippet": result.snippet,
+        "detail": result.detail,
     })))
 }
 

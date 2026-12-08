@@ -279,3 +279,104 @@ pub async fn remove_assignment(
     .await?;
     Ok(r.rows_affected())
 }
+
+// ============================================================================
+// Helper Fase 2 — alokasi tetap + pin per-conversation (§5 desain).
+// ============================================================================
+
+/// Cookie sehat (status='active') yang paling sedikit pemakainya, untuk
+/// assignment baru / top-up / pin admin. Urutan "paling sedikit pemakai"
+/// (§5.1): jumlah assignment yang menunjuk cookie itu, lalu use_count,
+/// lalu last_used_at (NULL dulu). `include_guest=false` mengecualikan
+/// cookie khusus tamu (tidak pernah masuk assignment VIP/free).
+pub async fn least_loaded_healthy(
+    pool: &PgPool,
+    exclude: &[Uuid],
+    include_guest: bool,
+    limit: i64,
+) -> Result<Vec<UpstreamCookie>, sqlx::Error> {
+    let guest_filter = if include_guest { "" } else { "AND is_guest = FALSE" };
+    sqlx::query_as(&format!(
+        "SELECT {COOKIE_COLS} FROM upstream_cookies c \
+         WHERE status = 'active' {guest_filter} AND id != ALL($1) \
+         ORDER BY (SELECT COUNT(*) FROM user_cookie_assignments a WHERE a.cookie_id = c.id) ASC, \
+                  c.use_count ASC, c.last_used_at ASC NULLS FIRST \
+         LIMIT $2"
+    ))
+    .bind(exclude)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Cookie sehat yang BELUM dirujuk assignment VIP/free mana pun
+/// (pool unassigned untuk tamu, §5.2/D10). Cookie tamu (is_guest)
+/// tidak termasuk — itu fallback terakhir tamu, bukan pool ini.
+pub async fn list_unassigned_healthy(pool: &PgPool) -> Result<Vec<UpstreamCookie>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT {COOKIE_COLS} FROM upstream_cookies c \
+         WHERE status = 'active' AND is_guest = FALSE \
+           AND NOT EXISTS (SELECT 1 FROM user_cookie_assignments a WHERE a.cookie_id = c.id) \
+         ORDER BY (SELECT COUNT(*) FROM conversations conv \
+                   WHERE conv.upstream_cookie_id = c.id AND conv.deleted_at IS NULL) ASC, \
+                  c.use_count ASC, c.last_used_at ASC NULLS FIRST"
+    ))
+    .fetch_all(pool)
+    .await
+}
+
+/// Pin cookie conversation (kolom conversations.upstream_cookie_id).
+pub async fn get_conversation_pin(
+    pool: &PgPool,
+    conversation_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT upstream_cookie_id FROM conversations WHERE id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_optional(pool)
+    .await
+    .map(|r| r.flatten())
+}
+
+/// Tulis / pindahkan pin conversation. Dipakai saat conversation dibuat
+/// dan saat fallback berurutan (§5.2) — pin menetap di slot baru.
+pub async fn set_conversation_pin(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    cookie_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE conversations SET upstream_cookie_id = $2 WHERE id = $1")
+        .bind(conversation_id)
+        .bind(cookie_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Jumlah conversation (belum dihapus) yang pin ke cookie ini — ukuran
+/// beban untuk memilih pin least-loaded (§5.2).
+pub async fn count_pinned_conversations(
+    pool: &PgPool,
+    cookie_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM conversations \
+         WHERE upstream_cookie_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(cookie_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Catat pemakaian cookie sesudah satu chat native berhasil:
+/// use_count + 1, last_used_at = sekarang.
+pub async fn touch_cookie_usage(pool: &PgPool, cookie_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE upstream_cookies SET use_count = use_count + 1, last_used_at = now() WHERE id = $1",
+    )
+    .bind(cookie_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

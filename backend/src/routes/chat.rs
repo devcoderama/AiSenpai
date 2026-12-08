@@ -313,6 +313,17 @@ pub async fn chat(
         tx.commit().await?;
     }
 
+    // Konteks pemanggil untuk client native (alokasi cookie, §5 desain).
+    // Path muse2api mengabaikannya.
+    let ctx = upstream::ChatContext {
+        user_id,
+        role: match &caller {
+            Caller::User { user, .. } => user.role.clone(),
+            Caller::Guest { .. } => "guest".to_string(),
+        },
+        conversation_id: Some(conversation.id),
+    };
+
     // 9. Panggil upstream + teruskan jawaban ke client.
     let save_ctx = Arc::new(SaveContext {
         pool: state.pool.clone(),
@@ -323,16 +334,22 @@ pub async fn chat(
     });
     if req.stream {
         Ok(
-            stream_chat_response(&state, &upstream_messages, &model.upstream_model, save_ctx)
-                .await?
-                .into_response(),
+            stream_chat_response(
+                &state,
+                &upstream_messages,
+                &model.upstream_model,
+                save_ctx,
+                &ctx,
+            )
+            .await?
+            .into_response(),
         )
     } else {
         let value = state
             .upstream
-            .chat_completions_once(&model.upstream_model, &upstream_messages)
+            .chat_completions_once(&model.upstream_model, &upstream_messages, &ctx)
             .await
-            .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
+            .map_err(|e| e.to_app_error())?;
         let content = value
             .get("choices")
             .and_then(|c| c.get(0))
@@ -416,20 +433,13 @@ async fn stream_chat_response(
     messages: &[upstream::UpstreamMessage],
     upstream_model: &str,
     save_ctx: Arc<SaveContext>,
+    ctx: &upstream::ChatContext,
 ) -> AppResult<Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>> {
-    let resp = state
+    let stream = state
         .upstream
-        .chat_completions_stream(upstream_model, messages)
+        .chat_completions_stream(upstream_model, messages, ctx)
         .await
-        .map_err(|e| AppError::Internal(format!("upstream gagal: {e}")))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Internal(format!(
-            "upstream gagal (HTTP {status}): {}",
-            body.chars().take(200).collect::<String>()
-        )));
-    }
+        .map_err(|e| e.to_app_error())?;
     let (tx, rx) = mpsc::channel::<Event>(32);
     let save_ctx2 = Arc::clone(&save_ctx);
     tokio::spawn(async move {
@@ -445,7 +455,7 @@ async fn stream_chat_response(
         {
             return;
         }
-        let mut stream = resp.bytes_stream();
+        let mut stream = stream;
         let mut buffer = String::new();
         let mut full_answer = String::new();
         while let Some(item) = stream.next().await {

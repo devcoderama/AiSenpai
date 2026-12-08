@@ -24,6 +24,15 @@ pub enum AppError {
     Conflict(String),
     /// 429 — kuota token mingguan habis (login) atau jatah tamu habis.
     QuotaExceeded,
+    /// 429 — kuota akun upstream (muse.ai) habis (Modul 10 native).
+    UpstreamQuota(String),
+    /// 502 — upstream bermasalah (sesi cookie mati, browser gagal).
+    BadGateway(String),
+    /// 503 — layanan upstream belum tersedia / sibuk (tidak ada cookie
+    /// sehat, antre cookie penuh).
+    ServiceUnavailable(String),
+    /// 504 — upstream tidak merespons dalam batas waktu.
+    GatewayTimeout(String),
 }
 
 impl From<sqlx::Error> for AppError {
@@ -49,6 +58,22 @@ impl IntoResponse for AppError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "quota_exceeded",
                 "kuota token minggu ini habis".to_string(),
+            ),
+            AppError::UpstreamQuota(msg) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "upstream_quota_exceeded",
+                msg,
+            ),
+            AppError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, "bad_gateway", msg),
+            AppError::ServiceUnavailable(msg) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                msg,
+            ),
+            AppError::GatewayTimeout(msg) => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "gateway_timeout",
+                msg,
             ),
         };
         let body = Json(json!({ "error": { "code": code, "message": message } }));

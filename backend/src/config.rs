@@ -109,12 +109,27 @@ pub struct Config {
     /// Dipakai semaphore client native di Fase 2.
     #[allow(dead_code)]
     pub native_concurrency: usize,
+    /// Path executable Chromium untuk client native (Fase 2).
+    /// None = auto-detect (/usr/bin/google-chrome, /usr/bin/chromium,
+    /// cache Playwright). Diisi lewat NATIVE_CHROMIUM_PATH bila perlu.
+    pub native_chromium_path: Option<String>,
+    /// Deadline token pertama (detik) di mode native (default 40).
+    pub native_first_token_timeout_secs: u64,
+    /// Timeout absolut satu chat native (detik, default 300).
+    pub native_chat_timeout_secs: u64,
+    /// URL thread baru muse.ai (override hanya untuk tes — mock lokal;
+    /// default https://muse.ai/thread/new).
+    pub muse_chat_url: String,
     /// URL probe sesi muse.ai (override hanya untuk tes; default
     /// https://muse.ai/api/session).
     pub muse_session_url: String,
     /// URL wake VM (override hanya untuk tes; default
     /// https://muse.ai/api/hatch/vm/wake).
     pub muse_wake_url: String,
+    /// URL probe sisa token (Server Action RSC). None = produksi
+    /// (https://muse.ai/); override hanya untuk tes (mock lokal).
+    /// Tanpa ini, health check tidak bisa diuji offline.
+    pub muse_token_probe_url: Option<String>,
     /// Kredensial OAuth Google/GitHub (opsional — lihat OAuthConfig).
     pub oauth: OAuthConfig,
     /// Kredensial Tokopay (opsional — lihat TokopayConfig).
@@ -169,10 +184,24 @@ impl Config {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|v| *v >= 1)
             .unwrap_or(4);
+        let native_chromium_path = std::env::var("NATIVE_CHROMIUM_PATH").ok();
+        let native_first_token_timeout_secs = std::env::var("NATIVE_FIRST_TOKEN_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| *v >= 5)
+            .unwrap_or(40);
+        let native_chat_timeout_secs = std::env::var("NATIVE_CHAT_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| *v >= 60)
+            .unwrap_or(300);
+        let muse_chat_url = std::env::var("MUSE_CHAT_URL")
+            .unwrap_or_else(|_| "https://muse.ai/thread/new".to_string());
         let muse_session_url = std::env::var("MUSE_SESSION_URL")
             .unwrap_or_else(|_| "https://muse.ai/api/session".to_string());
         let muse_wake_url = std::env::var("MUSE_WAKE_URL")
             .unwrap_or_else(|_| "https://muse.ai/api/hatch/vm/wake".to_string());
+        let muse_token_probe_url = std::env::var("MUSE_TOKEN_PROBE_URL").ok();
         let muse2api_key = std::env::var("MUSE2API_KEY").ok();
         if upstream_mode == UpstreamMode::Muse2Api && muse2api_key.is_none() {
             return Err(
@@ -242,8 +271,13 @@ impl Config {
             upstream_mode,
             cookie_enc_key,
             native_concurrency,
+            native_chromium_path,
+            native_first_token_timeout_secs,
+            native_chat_timeout_secs,
+            muse_chat_url,
             muse_session_url,
             muse_wake_url,
+            muse_token_probe_url,
             oauth,
             tokopay,
         })

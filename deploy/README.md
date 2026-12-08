@@ -38,7 +38,11 @@ sudo bash /opt/aisenpai/src/deploy/install-vps.sh
 Yang dilakukan script (aman diulang untuk update ke versi terbaru):
 
 1. Pasang PostgreSQL (bila belum ada) + buat role/database `aisenpai`.
-2. Buat env `/etc/aisenpai/backend.env` (mode 600) — `DBPASS`,
+2. Pasang Google Chrome (.deb resmi) bila belum ada — dipakai client
+   native Modul 10 Fase 2 (Chromium headless via CDP). Bila install
+   Chrome gagal, installer tetap lanjut (peringatan saja); mode
+   `muse2api` tetap jalan, mode `native` belum bisa dipakai.
+3. Buat env `/etc/aisenpai/backend.env` (mode 600) — `DBPASS`,
    `JWT_SECRET`, `OTP_PEPPER`, `COOKIE_ENC_KEY` dibuat acak di VPS;
    sisanya placeholder. Instalasi lama yang di-update otomatis
    mendapat `COOKIE_ENC_KEY` + `UPSTREAM_MODE=muse2api` +

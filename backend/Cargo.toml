@@ -29,6 +29,8 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 dotenvy = "0.15"
+chromiumoxide = "0.9.1"
+bytes = "1.12.2"
 
 [dev-dependencies]
 # TODO: tambah tokio-test / axum-test saat modul pertama dites
